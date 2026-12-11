@@ -44,7 +44,9 @@ Other tables (interim/): prices 170,550; market 6,029; vix 3,018; wiki_views 717
 Done: D1-D14 merged; GKG 2022-2025 (this PR); case files (#94); restore Kering (#98); BigQuery code (#99); DR1 config (#55) and network-error fix (#75); DR2 (#59);
   DR3 (#56, #58, #62, #63); views-filter exemption (#74); panel rebuild (#83); Kering
   earnings (#86); status (#88).
-Blocked: none.
+Blocked: 2022 links re-query (23.66 GB) and GKG titles 2022-2025 (331.00 GB, dry runs
+  only) wait for the user's approval in the data session; code ready on branch
+  data/gdelt-more-2022-2025 (decisions/data/2026-12-11-gdelt-links-2022-and-titles.md).
 Needs from others: quant: rerun events on the GKG panel (tone signs, placebos, SCAR); user: contract `gdelt_articles`.
 Next: gdelt_articles writer ready on branch data/gdelt-articles (#117 + contract #118,
   checked on the real links: 483,235 links, 121 persons, schema valid, nothing written

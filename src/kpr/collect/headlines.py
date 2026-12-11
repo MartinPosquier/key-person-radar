@@ -12,6 +12,8 @@ Sources:
   slug (many sites put the title there). One small BigQuery query per year lists the URLs of
   the target days that mention the person (partition filter on the target days only, dry run
   and byte cap as in kpr.collect.gdelt). Skipped when GCP_PROJECT is not configured.
+- 2022-2025, when cached: real page titles of the GKG article sample
+  (raw/gdelt/titles_<year>.parquet, kpr.collect.gdelt --titles), source "gkg:<domain>".
 
 Only titles that contain the person's name or one of their aliases are kept (dossier §8.3),
 which also removes most articles about another topic. headline_id is a hash of the URL (or
@@ -110,6 +112,31 @@ def from_gdelt_urls(urls: pd.DataFrame, aliases: dict[str, list[str]]) -> pd.Dat
                          "title": u["title"].values, "source": "gdelt_url"})
 
 
+def from_gkg_titles(titles: pd.DataFrame, days: pd.DataFrame,
+                    aliases: dict[str, list[str]]) -> pd.DataFrame:
+    """GKG page titles (raw/gdelt/titles_<year>.parquet) of the target days naming the person.
+
+    source = "gkg:" + the article's domain; headline_id hashes the URL, as for FNSPID, so an
+    article present in both sources is kept once.
+    """
+    if titles is None or titles.empty:
+        return _empty()
+    t = titles.assign(date=pd.to_datetime(titles["date"]).dt.normalize())
+    t = t[t["title"].notna() & (t["title"].astype(str).str.strip() != "")]
+    d = pd.to_datetime(days["date"])
+    d = (d.dt.tz_localize(None) if d.dt.tz is not None else d).dt.normalize()
+    t = t.merge(days[["person_id"]].assign(date=d.values).drop_duplicates(),
+                on=["person_id", "date"])
+    keep = pd.Series(False, index=t.index)
+    for pid, g in t.groupby("person_id"):
+        keep[g.index] = mentions(g["title"], aliases.get(pid, []))
+    t = t[keep]
+    return pd.DataFrame({"person_id": t["person_id"].values, "date": t["date"].values,
+                         "headline_id": [headline_id(u, "") for u in t["url"]],
+                         "title": t["title"].str.strip().values,
+                         "source": ("gkg:" + t["domain"].fillna("")).values})
+
+
 def gdelt_urls(days: pd.DataFrame, persons: list[dict]) -> pd.DataFrame:
     """URLs of 2024-2025 target days naming each person (BigQuery, cached per year)."""
     from kpr.collect import gdelt
@@ -165,7 +192,7 @@ def _empty() -> pd.DataFrame:
 
 
 def build(events: pd.DataFrame, persons: list[dict], fnspid: pd.DataFrame | None,
-          urls: pd.DataFrame | None) -> pd.DataFrame:
+          urls: pd.DataFrame | None, gkg_titles: pd.DataFrame | None = None) -> pd.DataFrame:
     days = target_days(events)
     aliases: dict[str, list[str]] = {}
     for p in persons:
@@ -175,6 +202,8 @@ def build(events: pd.DataFrame, persons: list[dict], fnspid: pd.DataFrame | None
     parts = []
     if fnspid is not None:
         parts.append(from_fnspid(fnspid, days, aliases))
+    if gkg_titles is not None:  # before the URL slugs: a real title wins on the same URL
+        parts.append(from_gkg_titles(gkg_titles, days, aliases))
     if urls is not None:
         parts.append(from_gdelt_urls(urls, aliases))
     df = pd.concat([p for p in parts if len(p)], ignore_index=True) if any(
@@ -202,7 +231,10 @@ def main(argv: list[str] | None = None) -> int:
             urls = gdelt_urls(target_days(events), persons)
         except RuntimeError as exc:
             log.warning("no GDELT URLs for 2024-2025: %s", exc)
-    df = build(events, persons, fnspid, urls)
+    title_files = sorted(raw_dir("gdelt").glob("titles_[0-9][0-9][0-9][0-9].parquet"))
+    gkg_titles = (pd.concat([pd.read_parquet(f) for f in title_files], ignore_index=True)
+                  if title_files else None)
+    df = build(events, persons, fnspid, urls, gkg_titles)
     write_table(df, "headlines")
     days = target_days(events)
     covered = df.groupby(["person_id", "date"]).ngroups if len(df) else 0

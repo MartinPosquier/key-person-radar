@@ -100,6 +100,34 @@ ARTICLES = """,
   ARRAY_AGG(STRUCT(url, tone) ORDER BY FARM_FINGERPRINT(url) LIMIT {n}) AS articles"""
 ARTICLES_PER_DAY = 20
 
+# Titles of the same article sample (same tone-blind pick by URL fingerprint). The title is
+# only in the heavy Extras column (<PAGE_TITLE>...</PAGE_TITLE>), so this query reads five
+# columns and costs much more: dry run first, run only within the agreed budget.
+TITLE_QUERY = """
+WITH aliases AS (
+  SELECT person_id, alias
+  FROM UNNEST([{aliases}]) AS a
+),
+mentions AS (
+  SELECT DISTINCT
+    a.person_id,
+    PARSE_DATE('%Y%m%d', SUBSTR(CAST(g.DATE AS STRING), 1, 8)) AS day,
+    g.DocumentIdentifier AS url,
+    SAFE_CAST(SPLIT(g.V2Tone, ',')[SAFE_OFFSET(0)] AS FLOAT64) AS tone,
+    REGEXP_EXTRACT(g.Extras, r'<PAGE_TITLE>(.*?)</PAGE_TITLE>') AS title
+  FROM `{table}` AS g, UNNEST(SPLIT(LOWER(g.Persons), ';')) AS name
+  JOIN aliases AS a ON TRIM(name) = a.alias
+  WHERE g._PARTITIONTIME >= TIMESTAMP('{start}')
+    AND g._PARTITIONTIME < TIMESTAMP('{end}')
+)
+SELECT
+  person_id,
+  day AS date,
+  ARRAY_AGG(STRUCT(url, tone, title) ORDER BY FARM_FINGERPRINT(url) LIMIT {n}) AS articles
+FROM mentions
+GROUP BY person_id, day
+"""
+
 
 def alias_rows(persons: list[dict]) -> list[tuple[str, str]]:
     """Unique (person_id, alias) pairs; an alias shared by two persons is dropped (§4.5)."""
@@ -151,6 +179,16 @@ def dry_run_bytes(sql: str) -> int:
     client, bq = _client()
     job = client.query(sql, job_config=bq.QueryJobConfig(dry_run=True, use_query_cache=False))
     return int(job.total_bytes_processed)
+
+
+def title_query(year: int, pairs: list[tuple[str, str]], n: int = ARTICLES_PER_DAY) -> str:
+    """Titles of the article sample of one year (reads Extras on top of the four columns)."""
+    def lit(text: str) -> str:
+        return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+    structs = ", ".join(f"STRUCT({lit(pid)} AS person_id, {lit(a)} AS alias)" for pid, a in pairs)
+    return TITLE_QUERY.format(aliases=structs, table=TABLE, n=int(n),
+                              start=max(f"{year}-01-01", GKG_START), end=f"{year + 1}-01-01")
 
 
 def year_query(year: int, pairs: list[tuple[str, str]], articles: int = 0) -> str:
@@ -244,6 +282,111 @@ def run_year(year: int, pairs: list[tuple[str, str]], max_bytes: int) -> pd.Data
     log.info("%d: %d rows, %.2f GB processed, %.2f GB billed", year, len(df),
              (job.total_bytes_processed or 0) / 1e9, (job.total_bytes_billed or 0) / 1e9)
     return df
+
+
+AGG_COLUMNS = ["n_articles", "tone_mean", "tone_neg_share", "tone_std"]
+
+
+def compare_aggregates(cached: pd.DataFrame, new: pd.DataFrame, tol: float = 1e-9) -> dict:
+    """Row-for-row comparison of two yearly aggregates (keys person_id, date)."""
+    key = ["person_id", "date"]
+    a = cached.assign(date=pd.to_datetime(cached["date"])).set_index(key)[AGG_COLUMNS]
+    b = new.assign(date=pd.to_datetime(new["date"])).set_index(key)[AGG_COLUMNS]
+    both = a.index.intersection(b.index)
+    out = {"rows_cached": len(a), "rows_new": len(b),
+           "only_cached": int(len(a.index.difference(b.index))),
+           "only_new": int(len(b.index.difference(a.index)))}
+    for col in AGG_COLUMNS:
+        x, y = a.loc[both, col].astype(float), b.loc[both, col].astype(float)
+        same = ((x - y).abs() <= tol * (1 + x.abs())) | (x.isna() & y.isna())
+        out[f"diff_{col}"] = int((~same).sum())
+    out["identical"] = (out["only_cached"] == 0 and out["only_new"] == 0
+                        and all(out[f"diff_{c}"] == 0 for c in AGG_COLUMNS))
+    return out
+
+
+def requery_links(year: int, pairs: list[tuple[str, str]], max_bytes: int) -> dict:
+    """Article sample of an already cached year (user exception of 2026-12-11, 2022 only).
+
+    Runs the yearly query once more (dry run first, capped) and writes only
+    raw/gdelt/articles_<year>.parquet. The cached aggregate raw/gdelt/<year>.parquet is never
+    overwritten: the new aggregate goes to recheck_<year>.parquet and is compared with it
+    row for row.
+    """
+    gdir = raw_dir("gdelt")
+    cached_path, links_path = gdir / f"{year}.parquet", gdir / f"articles_{year}.parquet"
+    if not cached_path.exists():
+        raise RuntimeError(f"{year} is not cached: use --year")
+    if links_path.exists():
+        log.info("%d: article links already cached, not queried again", year)
+        return {"year": year, "skipped": True}
+    sql = year_query(year, pairs, ARTICLES_PER_DAY)
+    estimate = dry_run_bytes(sql)
+    if estimate > max_bytes:
+        raise RuntimeError(f"{year}: dry run says {estimate / 1e9:.1f} GB > cap "
+                           f"{max_bytes / 1e9:.1f} GB, not run")
+    cap = year_cap(estimate, max_bytes)
+    log.info("%d (links only): dry run %.2f GB, maximum_bytes_billed %.2f GB", year,
+             estimate / 1e9, cap / 1e9)
+    client, bq = _client()
+    job = client.query(sql, job_config=bq.QueryJobConfig(maximum_bytes_billed=cap))
+    df = plain_dates(job.result().to_dataframe(create_bqstorage_client=False))
+    links = explode_articles(df)
+    write_raw_year(links, links_path)
+    new = df.drop(columns=["articles"], errors="ignore")
+    write_raw_year(new, gdir / f"recheck_{year}.parquet")
+    cmp = compare_aggregates(read_raw_year(cached_path), new)
+    result = {"year": year, "kind": "links_only", "bytes_estimated": estimate,
+              "bytes_cap": cap, "bytes_processed": job.total_bytes_processed,
+              "bytes_billed": job.total_bytes_billed, "aliases": len(pairs),
+              "article_links": len(links), **cmp}
+    append_collection_log("gdelt", **result)
+    log.info("%d (links only): %d links, %.2f GB billed; aggregate identical to the cache: %s",
+             year, len(links), (job.total_bytes_billed or 0) / 1e9, cmp["identical"])
+    return result
+
+
+def explode_titles(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per sampled article with its title: person_id, date, url, domain, tone, title."""
+    cols = ["person_id", "date", "url", "domain", "tone", "title"]
+    if "articles" not in df.columns or df.empty:
+        return pd.DataFrame(columns=cols)
+    rows = [(r.person_id, r.date, a["url"], a.get("tone"), a.get("title"))
+            for r in df[["person_id", "date", "articles"]].itertuples(index=False)
+            if r.articles is not None for a in r.articles if a and a.get("url")]
+    out = pd.DataFrame(rows, columns=["person_id", "date", "url", "tone", "title"])
+    out = out.drop_duplicates(["person_id", "date", "url"]).reset_index(drop=True)
+    out["domain"] = out["url"].map(url_domain)
+    out["tone"] = out["tone"].astype(float)
+    return out[cols]
+
+
+def run_titles(year: int, pairs: list[tuple[str, str]], max_bytes: int) -> dict:
+    """Titles of one year's article sample, cached in raw/gdelt/titles_<year>.parquet."""
+    path = raw_dir("gdelt") / f"titles_{year}.parquet"
+    if path.exists():
+        log.info("%d: titles cached, not queried again", year)
+        return {"year": year, "skipped": True}
+    sql = title_query(year, pairs)
+    estimate = dry_run_bytes(sql)
+    if estimate > max_bytes:
+        raise RuntimeError(f"{year}: title dry run says {estimate / 1e9:.1f} GB > cap "
+                           f"{max_bytes / 1e9:.1f} GB, not run")
+    cap = year_cap(estimate, max_bytes)
+    log.info("%d (titles): dry run %.2f GB, maximum_bytes_billed %.2f GB", year,
+             estimate / 1e9, cap / 1e9)
+    client, bq = _client()
+    job = client.query(sql, job_config=bq.QueryJobConfig(maximum_bytes_billed=cap))
+    titles = explode_titles(plain_dates(job.result().to_dataframe(create_bqstorage_client=False)))
+    write_raw_year(titles, path)
+    result = {"year": year, "kind": "titles", "bytes_estimated": estimate, "bytes_cap": cap,
+              "bytes_processed": job.total_bytes_processed,
+              "bytes_billed": job.total_bytes_billed, "rows": len(titles),
+              "with_title": int(titles["title"].notna().sum())}
+    append_collection_log("gdelt", **result)
+    log.info("%d (titles): %d rows, %.2f GB billed", year, len(titles),
+             (job.total_bytes_billed or 0) / 1e9)
+    return result
 
 
 def build_daily(raw: pd.DataFrame, person_ids: list[str], start: str, end: str,
@@ -441,6 +584,12 @@ def main(argv: list[str] | None = None) -> int:
                         "D5 rule on their sum")
     g.add_argument("--year", type=int, nargs="+", help="run the real query for these years")
     g.add_argument("--build", action="store_true", help="write gdelt_daily from raw/gdelt/")
+    g.add_argument("--links-only", type=int, metavar="YEAR",
+                   help="article sample of a cached year, without touching its aggregate")
+    g.add_argument("--titles", type=int, nargs="+", metavar="YEAR",
+                   help="real title queries (Extras column), 2022-2025 only, cached")
+    g.add_argument("--dry-run-titles", type=int, nargs="+", metavar="YEAR",
+                   help="free dry run of the title query (adds the Extras column)")
     g.add_argument("--articles", action="store_true",
                    help="write gdelt_articles from raw/gdelt/articles_<year>.parquet "
                         "(no BigQuery query)")
@@ -507,6 +656,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{y}: {b / 1e9:8.2f} GB")
         print(f"total: {total / 1e9:.2f} GB = {total / quota:.1%} of the free quota "
               f"-> {result['decision']}")
+        return 0
+
+    if args.links_only:
+        cap = int(gp.get("max_bytes_per_query_gb", 200) * 1e9)
+        print(json.dumps(requery_links(args.links_only, pairs, cap), indent=2, default=str))
+        return 0
+
+    if args.titles:
+        if any(y < 2022 for y in args.titles):
+            raise SystemExit("titles: 2022-2025 only (user decision)")
+        cap = int(gp.get("max_bytes_per_query_gb", 200) * 1e9)
+        for y in args.titles:  # one year at a time, each capped by its own dry run
+            print(json.dumps(run_titles(y, pairs, cap), default=str))
+        return 0
+
+    if args.dry_run_titles:
+        per_year = {y: dry_run_bytes(title_query(y, pairs)) for y in args.dry_run_titles}
+        total = sum(per_year.values())
+        append_collection_log("gdelt", kind="dry_run_titles", bytes_per_year=per_year,
+                              total_bytes=total)
+        for y, b in per_year.items():
+            print(f"{y}: {b / 1e9:8.2f} GB")
+        print(f"total: {total / 1e9:.2f} GB")
         return 0
 
     if args.year:

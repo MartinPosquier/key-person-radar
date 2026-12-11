@@ -199,3 +199,78 @@ def test_articles_command_reads_only_the_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "append_collection_log", lambda *a, **k: None)
     assert G.main(["--articles"]) == 0
     assert len(written["gdelt_articles"]) == 1
+
+
+def _agg(n=(3, 4), tone=(-1.0, 0.5)):
+    return pd.DataFrame({"person_id": ["p", "p"], "date": pd.to_datetime(["2022-01-01",
+                                                                           "2022-01-02"]),
+                         "n_articles": list(n), "tone_mean": list(tone),
+                         "tone_neg_share": [1.0, 0.0], "tone_std": [np.nan, 0.2]})
+
+
+def test_compare_aggregates_row_for_row():
+    from kpr.collect.gdelt import compare_aggregates
+
+    assert compare_aggregates(_agg(), _agg())["identical"]
+    diff = compare_aggregates(_agg(), _agg(n=(3, 5)))
+    assert not diff["identical"] and diff["diff_n_articles"] == 1
+    extra = pd.concat([_agg(), _agg().assign(person_id="q")])
+    assert compare_aggregates(_agg(), extra)["only_new"] == 2
+
+
+def test_links_only_requery_never_overwrites_the_cached_aggregate(tmp_path, monkeypatch):
+    import kpr.collect.gdelt as G
+
+    G.write_raw_year(_agg(), tmp_path / "2022.parquet")
+    before = (tmp_path / "2022.parquet").read_bytes()
+    answer = _agg(n=(3, 5)).assign(articles=[[{"url": "https://a.com/x", "tone": -1.0}],
+                                             [{"url": "https://b.org/y", "tone": 0.5}]])
+
+    class Job:
+        total_bytes_processed = total_bytes_billed = 10
+
+        def result(self):
+            return self
+
+        def to_dataframe(self, create_bqstorage_client=True):
+            assert create_bqstorage_client is False
+            return answer
+
+    class Client:
+        def query(self, sql, job_config=None):
+            assert "ARRAY_AGG" in sql and job_config.maximum_bytes_billed > 0
+            return Job()
+
+    import types
+    bq = types.SimpleNamespace(QueryJobConfig=lambda **kw: types.SimpleNamespace(**kw))
+    monkeypatch.setattr(G, "raw_dir", lambda source: tmp_path)
+    monkeypatch.setattr(G, "dry_run_bytes", lambda sql: 10)
+    monkeypatch.setattr(G, "_client", lambda: (Client(), bq))
+    monkeypatch.setattr(G, "append_collection_log", lambda *a, **k: None)
+    out = G.requery_links(2022, [("p", "jane doe")], 10**9)
+    assert (tmp_path / "2022.parquet").read_bytes() == before  # cache untouched
+    assert len(pd.read_parquet(tmp_path / "articles_2022.parquet")) == 2
+    assert not out["identical"] and out["diff_n_articles"] == 1  # reported, not applied
+    assert G.requery_links(2022, [("p", "jane doe")], 10**9)["skipped"]  # links cached
+
+
+def test_title_query_adds_only_the_extras_column_and_keeps_the_same_pick():
+    from kpr.collect.gdelt import title_query
+
+    sql = title_query(2022, [("p", "jane doe")])
+    assert "g.Extras" in sql and "<PAGE_TITLE>" in sql
+    assert "ORDER BY FARM_FINGERPRINT(url) LIMIT 20" in sql
+    assert "TIMESTAMP('2022-01-01')" in sql and "TIMESTAMP('2023-01-01')" in sql
+    assert "SELECT *" not in sql.upper()
+
+
+def test_explode_titles_keeps_url_domain_tone_and_title():
+    from kpr.collect.gdelt import explode_titles
+
+    df = pd.DataFrame({"person_id": ["p"], "date": pd.to_datetime(["2022-03-01"]),
+                       "articles": [[{"url": "https://www.ft.com/a", "tone": -1.0,
+                                      "title": "Jane Doe quits"},
+                                     {"url": "https://x.com/b", "tone": 2.0, "title": None}]]})
+    out = explode_titles(df)
+    assert out["domain"].tolist() == ["ft.com", "x.com"]
+    assert out["title"].tolist()[0] == "Jane Doe quits" and out["title"].isna().sum() == 1
