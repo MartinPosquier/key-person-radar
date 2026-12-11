@@ -41,3 +41,27 @@ def test_build_keeps_titles_naming_the_person_on_target_days_only():
 def test_url_query_filters_on_target_day_partitions():
     sql = url_query([("a", "x y")], ["2024-01-02"], "t")
     assert "_PARTITIONTIME >= TIMESTAMP('2024-01-02')" in sql and "SELECT *" not in sql
+
+
+def test_gkg_titles_join_fnspid_on_target_days_naming_the_person():
+    import pandas as pd
+
+    from kpr.collect.headlines import build, headline_id
+    from kpr.schemas import validate
+
+    events = pd.DataFrame({"person_id": ["jane"], "date_utc": pd.to_datetime(["2022-06-10"])})
+    persons = [{"person_id": "jane", "aliases": ["jane doe"]}]
+    titles = pd.DataFrame({
+        "person_id": "jane",
+        "date": pd.to_datetime(["2022-06-10", "2022-06-11", "2022-06-20", "2022-06-10"]),
+        "url": ["https://ft.com/a", "https://wsj.com/b", "https://ft.com/c", "https://x.com/d"],
+        "domain": ["ft.com", "wsj.com", "ft.com", "x.com"], "tone": [-1.0, 1.0, 0.0, 0.0],
+        "title": ["Jane Doe resigns", "Markets: Jane Doe's exit", "Jane Doe again",
+                  "Oil prices fall"]})
+    df = build(events, persons, None, None, titles)
+    validate(df, "headlines")
+    # 06-20 is not a target day; "Oil prices fall" does not name her.
+    assert sorted(df["title"]) == ["Jane Doe resigns", "Markets: Jane Doe's exit"]
+    assert set(df["source"]) == {"gkg:ft.com", "gkg:wsj.com"}
+    assert headline_id("https://ft.com/a", "") in set(df["headline_id"])
+    assert df["headline_id"].is_unique

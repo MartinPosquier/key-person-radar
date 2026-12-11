@@ -45,7 +45,14 @@ Done: D1-D14 merged; GKG 2022-2025 (this PR); case files (#94); restore Kering (
   DR3 (#56, #58, #62, #63); views-filter exemption (#74); panel rebuild (#83); Kering
   earnings (#86); status (#88).
 Blocked: none.
+GKG LINKS 2022 + TITLES 2022-2025 (2026-12-11 19:28, user's go; branch
+  data/gdelt-more-2022-2025): 2022 links 23.66 GB (aggregate identical to the cache), titles
+  331.00 GB; December total 469.06 GB (42.7 % of the free quota). headlines rebuilt on quant's
+  events of 19:05: 3,787 titles (538 FNSPID, 3,249 GKG) on 1,053 of 6,813 target days; ml
+  reruns headlines_tone. Details: decisions/data/2026-12-11-gdelt-links-2022-and-titles.md.
 Needs from others: quant: rerun events on the GKG panel (tone signs, placebos, SCAR); user: contract `gdelt_articles`.
-Next: write gdelt_articles once its contract is merged; quant's QQQ request (inbox,
+Next: gdelt_articles writer ready on branch data/gdelt-articles (#117 + contract #118,
+  checked on the real links: 483,235 links, 121 persons, schema valid, nothing written
+  yet); open its PR and run `python -m kpr.collect.gdelt --articles` once #118 is merged; quant's QQQ request (inbox,
   2026-12-08, low) still open; headlines for the new events (DR2 rerun) once quant
   rewrites events. docs/final/numbers/data.json not rerun: the report stays frozen.
