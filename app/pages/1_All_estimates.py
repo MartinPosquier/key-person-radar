@@ -69,4 +69,5 @@ with st.container(key="est_full_area"):
 if has_s:
     st.caption("S⁻ and S⁺ are on a fixed 0–10 scale (same meaning every year).")
 else:
-    st.caption("S⁻ and S⁺ are not estimable yet: no shock has a measured tone in this version.")
+    st.caption("S⁻ and S⁺ are not estimable: the press tone (GDELT) starts in 2022, after the "
+               "years the models learn from (2015–2021).")

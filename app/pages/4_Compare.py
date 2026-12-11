@@ -66,7 +66,8 @@ for col, (_pid, r) in zip(st.columns(2), pair.iterrows(), strict=True):
 
 has_s = bool(pair[["s_minus", "s_plus"]].notna().all().all())
 if not has_s:
-    st.info("S⁻ and S⁺ are not estimable yet for these two leaders.")
+    st.info("S⁻ and S⁺ are not estimable: the press tone starts in 2022, after "
+            "the years the models learn from (2015–2021).")
 fig = go.Figure()
 for label, col, lo, hi in (("S⁻", "s_minus", "s_minus_lo", "s_minus_hi"),
                            ("S⁺", "s_plus", "s_plus_lo", "s_plus_hi")):

@@ -14,8 +14,10 @@ from common import (
     fmt_gap,
     fmt_score,
     gap_reading,
+    gdelt_from,
     headlines_for,
     load_all,
+    news_labels,
     page_header,
     plain_reading,
     v_reading,
@@ -122,7 +124,7 @@ with st.expander("How to read the numbers on this page"):
         "- **Benchmark**: the same estimate built from the stock's volatility alone. When V is "
         "close to it, the person adds nothing measurable beyond volatility.\n"
         "- **S⁻ / S⁺**: sensitivity to bad and good news (0–10). They need the tone of the "
-        "press, which is not available yet.")
+        "press in the years the models learn from (2015–2021); GDELT tone starts in 2022.")
 st.info(v_reading(meta))
 
 ivals = [("V", r.v_pct, r.v_lo, r.v_hi, "#7A1F2B"),
@@ -142,14 +144,14 @@ fig.update_layout(height=200, showlegend=False, xaxis_title="% of market value (
 st.plotly_chart(fig, width="stretch", theme=None)
 
 if r.s_minus != r.s_minus and r.s_plus != r.s_plus:
-    st.caption("Sensitivity to bad and good news (S⁻ / S⁺) is not estimable yet: it needs the "
-               "tone of the press, which these shocks do not have.")
+    st.caption("Sensitivity to bad and good news (S⁻ / S⁺) is not estimable: the press tone "
+               "(GDELT) starts in 2022, after the years the models learn from (2015–2021).")
 else:
     s_cards = []
     for label, value, lo, hi in (("S⁻ · bad news", r.s_minus, r.s_minus_lo, r.s_minus_hi),
                                  ("S⁺ · good news", r.s_plus, r.s_plus_lo, r.s_plus_hi)):
         if value != value:
-            s_cards.append((label, "n/a", "Not estimable: no tone for these shocks."))
+            s_cards.append((label, "n/a", "Not estimable: no press tone before 2022."))
         else:
             s_cards.append((label, fmt_score(value), f"interval {lo:.1f}–{hi:.1f}"))
     for col, (label, value, sub) in zip(st.columns(2), s_cards, strict=True):
@@ -179,8 +181,12 @@ news = cached_headlines()
 
 
 def first_headline(day) -> str:
+    """The day's headline, or the outlet of its first GDELT link (no title, MR3)."""
     rows = headlines_for(news, person_id, day, limit=1)
-    return rows["title"].iloc[0] if len(rows) else "no headline available for this day"
+    if not len(rows):
+        return "no headline available for this day"
+    row = rows.iloc[0]
+    return row["title"] or f"article on {row['source']} (link in the shock sheet below)"
 
 
 timeline = mine.assign(headline=[first_headline(d) for d in mine["j0"]])
@@ -206,18 +212,19 @@ pick = st.selectbox("Shock", list(labels), format_func=labels.get,
 render_shock_sheet(by_attention.loc[pick], data["daily"], r.person_name, r.company_name)
 
 st.subheader("All shocks")
-table = mine[["j0", "sign", "tone_rel", "z_wiki", "car_0_2", "car_pred", "split"]].copy()
+table = mine[["j0", "tone_rel", "z_wiki", "car_0_2", "car_pred", "split"]].copy()
+table.insert(1, "news", news_labels(mine, gdelt_from(meta)))
 table[["car_0_2", "car_pred"]] = table[["car_0_2", "car_pred"]] * 100
 if table["tone_rel"].isna().all():
-    table = table.drop(columns=["tone_rel", "sign"])
+    table = table.drop(columns=["tone_rel"])
 st.dataframe(
     table.sort_values("j0", ascending=False),
     hide_index=True,
     width="stretch",
     column_config={
         "j0": st.column_config.DateColumn("Date (J0)"),
-        "sign": "News",
-        "tone_rel": st.column_config.NumberColumn("Tone", format="%.2f"),
+        "news": "News",
+        "tone_rel": st.column_config.NumberColumn("Tone", format="%+.2f"),
         "z_wiki": st.column_config.NumberColumn(
             "Attention z", format="%.1f",
             help="Standard deviations above the usual Wikipedia views"),

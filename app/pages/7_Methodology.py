@@ -37,8 +37,9 @@ limits = [
     + (f" (Spearman {rho:.2f})" if rho is not None else "")
     + (f" and its scale rests on {calib['departures']} abrupt departures."
        if calib.get("departures") is not None else "."),
-    "No tone source: the reaction to bad and good news (S⁻ / S⁺) is not estimable in this "
-    "version. Measuring tone is future work.",
+    "Press tone (GDELT) covers 2022 on only: shocks of 2022–2023 get a sign and a tone, shown "
+    "as description, but the models learn on 2015–2021, without tone, so the reaction to bad "
+    "and good news (S⁻ / S⁺) is not estimable in this version.",
     "Chronological split: models learn on 2015–2021, are chosen on 2022–2023, and the test "
     "years 2024–2025 stay closed.",
     "Every V is an estimate with a wide interval (5th–95th bootstrap percentiles); scores "

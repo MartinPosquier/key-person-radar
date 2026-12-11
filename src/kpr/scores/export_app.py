@@ -11,6 +11,11 @@ needs into app/data/, in the format checked by app/common.py:
   entities.parquet  display names, role, founder, region, sector, group
   meta.json         origin, export date, and the sanity checks of §10.7
   case_study.json   the Nvidia 2026 case (Q12 events + 2026 prices), when its data exists
+  headlines.parquet what the press said on the shown shocks' day and the day before: titles
+                    of data's frozen `headlines` table (FNSPID and GKG; source = domain or
+                    "FNSPID", no URL), and the GDELT article links of `gdelt_articles` once
+                    its contract is merged (url, source = domain, tone, empty title)
+  meta.json also records `gdelt_from`, the first day GDELT covers (tone or links)
 
 Run: python -m kpr.scores.export_app [--out DIR]
 """
@@ -202,6 +207,130 @@ def refresh_association(out_dir: Path, association: dict | None) -> dict:
     return meta
 
 
+# GDELT article links of the shock days (user request of 2026-12-11, MR3): data's sample of at
+# most 20 URLs per person-day (tone-blind pick), as person_id, date, url, domain, tone. No title:
+# the GKG gives none. They reach the app as app/data/headlines.parquet (optional `url` column of
+# load_headlines), and only from the frozen table `gdelt_articles` (contract request
+# coordination/inbox/user/2026-12-11-contract-gdelt-articles.md): never from data's raw files.
+ARTICLE_COLUMNS = ["person_id", "date", "url", "domain", "tone"]
+HEADLINE_COLUMNS = ["person_id", "date", "title", "source", "url", "tone"]
+ARTICLES_PER_DAY = 5
+
+
+def _domain(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(str(url)).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _plain_day(dates: pd.Series) -> pd.Series:
+    """Dates as naive UTC days."""
+    d = pd.to_datetime(dates)
+    return (d.dt.tz_convert(None) if d.dt.tz is not None else d).dt.normalize()
+
+
+def load_gdelt_articles() -> pd.DataFrame | None:
+    """The frozen `gdelt_articles` table, or None while its contract or data's run is missing."""
+    from kpr.schemas import TABLES
+    from kpr.utils.io import read_table
+
+    if "gdelt_articles" not in TABLES:
+        log.info("no `gdelt_articles` table in the contracts yet: no article links exported")
+        return None
+    try:
+        df = read_table("gdelt_articles")
+    except FileNotFoundError as err:
+        log.warning("gdelt_articles not written yet: no article links exported (%s)", err)
+        return None
+    return normalise_articles(df)
+
+
+def normalise_articles(df: pd.DataFrame) -> pd.DataFrame:
+    """person_id, date (naive UTC day), url, domain, tone."""
+    df = df.copy()
+    if "domain" not in df:
+        df["domain"] = df["url"].map(_domain)
+    if "tone" not in df:
+        df["tone"] = np.nan
+    df["date"] = _plain_day(df["date"])
+    return df[ARTICLE_COLUMNS]
+
+
+def gdelt_start(articles: pd.DataFrame | None,
+                events: pd.DataFrame | None = None) -> pd.Timestamp | None:
+    """First day GDELT covers: 1 January of the first year with an article link or a tone.
+
+    tone_rel has a single source, GDELT (FNSPID has no tone), so a toned event dates the
+    coverage even in a year whose article links were not kept (2022, queried before the
+    sample existed).
+    """
+    days = []
+    if articles is not None and not articles.empty:
+        days.append(articles["date"].min())
+    if events is not None and "tone_rel" in events and events["tone_rel"].notna().any():
+        days.append(pd.to_datetime(events.loc[events["tone_rel"].notna(), "j0"]).min())
+    if not days:
+        return None
+    return pd.Timestamp(year=int(min(days).year), month=1, day=1)
+
+
+def shock_days(events: pd.DataFrame) -> pd.DataFrame:
+    """(person_id, date) of each event's UTC spike day and the day before."""
+    day = _plain_day(events["date_utc"] if "date_utc" in events else events["j0"])
+    return pd.concat([pd.DataFrame({"person_id": events["person_id"].to_numpy(),
+                                    "date": (day - pd.Timedelta(days=k)).to_numpy()})
+                      for k in (0, 1)]).drop_duplicates()
+
+
+def build_titles(headlines: pd.DataFrame | None, events: pd.DataFrame,
+                 limit: int = ARTICLES_PER_DAY) -> pd.DataFrame:
+    """Titles of data's frozen `headlines` table on each shown shock's day and the day before.
+
+    At most `limit` per person-day, one per outlet first, then headline_id order (tone-blind).
+    `source` "gkg:<domain>" becomes the domain, "fnspid:..." becomes "FNSPID". No URL: the
+    table has none (links come from `gdelt_articles`, contract #118).
+    """
+    if headlines is None or headlines.empty or events.empty:
+        return pd.DataFrame(columns=HEADLINE_COLUMNS)
+    h = headlines.assign(date=_plain_day(headlines["date"]))
+    out = h.merge(shock_days(events), on=["person_id", "date"])
+    out = out[out["title"].fillna("").str.strip() != ""]
+    parts = out["source"].fillna("").str.partition(":")
+    out = out.assign(source=np.where(parts[0] == "gkg", parts[2],
+                                     np.where(parts[0] == "fnspid", "FNSPID", out["source"])))
+    out = out.sort_values(["person_id", "date", "headline_id"])
+    out["_dup"] = out.duplicated(["person_id", "date", "source"])
+    out = out.sort_values(["person_id", "date", "_dup", "headline_id"], kind="stable")
+    out = out.groupby(["person_id", "date"]).head(limit)
+    return out.assign(url="", tone=np.nan)[HEADLINE_COLUMNS].reset_index(drop=True)
+
+
+def build_articles(articles: pd.DataFrame | None, events: pd.DataFrame,
+                   limit: int = ARTICLES_PER_DAY) -> pd.DataFrame:
+    """Links of each shown shock's UTC day and the day before, at most `limit` per person-day.
+
+    Only http(s) URLs. The pick is tone-blind and stable: one article per domain first, in URL
+    order, then the rest, so a day is not filled by one outlet.
+    """
+    if articles is None or articles.empty or events.empty:
+        return pd.DataFrame(columns=ARTICLE_COLUMNS)
+    out = articles.merge(shock_days(events), on=["person_id", "date"])
+    out = out[out["url"].astype(str).str.match(r"https?://", case=False)]
+    out = out.drop_duplicates(["person_id", "date", "url"]).sort_values(
+        ["person_id", "date", "url"])
+    out["_dup"] = out.duplicated(["person_id", "date", "domain"])
+    out = out.sort_values(["person_id", "date", "_dup", "url"], kind="stable")
+    out = out.groupby(["person_id", "date"]).head(limit)
+    return out[ARTICLE_COLUMNS].reset_index(drop=True)
+
+
+def as_headlines(links: pd.DataFrame) -> pd.DataFrame:
+    """Article links in the app's headlines format: empty title, source = domain."""
+    out = links.assign(title="", source=links["domain"])
+    return out[HEADLINE_COLUMNS].reset_index(drop=True)
+
+
 def sanity_checks(scores: pd.DataFrame, entities: pd.DataFrame) -> dict:
     """§10.7 checks, recorded in meta.json and logged (never silently 'fixed')."""
     latest = scores.loc[scores.groupby(["person_id", "company_id"])["year"].idxmax()]
@@ -228,7 +357,9 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
            source: str, demo: bool = False, calibration: dict | None = None,
            bench: pd.DataFrame | None = None,
            hidden_from: pd.Timestamp | None = None,
-           association: dict | None = None) -> dict:
+           association: dict | None = None,
+           articles: pd.DataFrame | None = None,
+           headlines: pd.DataFrame | None = None) -> dict:
     scores = tables["scores"]
     entities = build_entities(scores, tables["mandates"], persons, companies)
     frames = {
@@ -244,6 +375,17 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, df in frames.items():
         df.to_parquet(out_dir / f"{name}.parquet", index=False)
+    links = build_articles(articles, frames["events"])
+    titles = build_titles(headlines, frames["events"])
+    if hidden_from is not None:
+        links = links[links["date"] < hidden_from].reset_index(drop=True)
+        titles = titles[titles["date"] < hidden_from].reset_index(drop=True)
+    news_path = out_dir / "headlines.parquet"
+    parts = [df for df in (titles, as_headlines(links)) if len(df)]
+    if parts:
+        pd.concat(parts, ignore_index=True).to_parquet(news_path, index=False)
+    elif news_path.exists():
+        news_path.unlink()  # never leave titles or links of another run next to these results
     meta = {"source": source, "demo": demo, "exported_at": date.today().isoformat(),
             "years": [int(scores["year"].min()), int(scores["year"].max())],
             "checks": sanity_checks(scores, entities)}
@@ -255,6 +397,16 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
         meta["v_benchmark"] = stats
     if association:
         meta["association"] = association
+    if (start := gdelt_start(articles, frames["events"])) is not None:
+        meta["gdelt_from"] = start.date().isoformat()
+        meta["gdelt_articles"] = {
+            "links": len(links),
+            "person_days": int(links[["person_id", "date"]].drop_duplicates().shape[0]),
+            "years": ([] if articles is None
+                      else sorted(int(y) for y in articles["date"].dt.year.unique()))}
+    if headlines is not None:
+        meta["headline_titles"] = {"titles": len(titles), "person_days": int(
+            titles[["person_id", "date"]].drop_duplicates().shape[0])}
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     write_case_study(out_dir, case)
     sizes = {n: f"{(out_dir / f'{n}.parquet').stat().st_size / 1e6:.2f} MB" for n in frames}
@@ -324,11 +476,15 @@ def main(argv: list[str] | None = None) -> int:
         "value_benchmark.parquet")
     bench = (pd.read_parquet(bench_path)
              if bench_path is not None and bench_path.exists() else None)
+    articles = None if use_fixtures() else load_gdelt_articles()
+    headlines = read_table("headlines")  # frozen table of data (FNSPID and GKG titles)
+    log.info("GDELT article links: %s", "none" if articles is None else f"{len(articles):,}")
     export(args.out or APP_DATA, tables, _yaml_list("persons.yaml", "persons"),
            _yaml_list("universe.yaml", "companies"), car_pred, case,
            source="synthetic test fixtures" if use_fixtures() else "pipeline results",
            demo=use_fixtures(), calibration=calibration, bench=bench,
-           hidden_from=test_start(), association=association)
+           hidden_from=test_start(), association=association, articles=articles,
+           headlines=headlines)
     return 0
 
 
