@@ -6,9 +6,10 @@ from __future__ import annotations
 import streamlit as st
 from common import cached_meta, page_header, v_reading
 from final_docs import FILES, load_doc, load_numbers, placebo_reading, placebo_rows
-from ui import card, esc, html_block
+from ui import card, esc, footer_html, html_block
 
-st.set_page_config(page_title="Methodology · Key-Person Risk Radar", layout="wide")
+st.set_page_config(page_title="Methodology · Key-Person Risk Radar", layout="wide",
+                   initial_sidebar_state="collapsed")
 page_header("Methodology", "How the scores are built, and what they cannot tell you.")
 meta = cached_meta()
 calib = meta.get("v_calibration", {})
@@ -98,8 +99,8 @@ st.graphviz_chart(
     """
 digraph {
   rankdir=LR; bgcolor="transparent";
-  node [shape=box, style=rounded, color="#2DD4BF", fontcolor="#E6EDF2"];
-  edge [color="#8B98A5"];
+  node [shape=box, style=rounded, color="#7A1F2B", fontcolor="#1A1718", fontname="Helvetica"];
+  edge [color="#6F6869"];
   wiki [label="Wikipedia views"]; news [label="Press (GDELT)"];
   prices [label="Prices, indices, VIX"]; earn [label="Earnings dates"];
   panel [label="Daily panel"]; events [label="Attention shocks\\n+ abnormal returns"];
@@ -139,3 +140,4 @@ if meta:
     st.caption(f"Data origin: {meta.get('source', 'unknown')} · exported "
                f"{meta.get('exported_at', 'unknown')}.")
 st.caption("Research project by ESILV students. Not investment advice.")
+html_block(footer_html())

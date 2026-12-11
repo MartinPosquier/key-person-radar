@@ -398,16 +398,27 @@ def confidence_badge(n_events: int) -> str:
 # ---- Streamlit page chrome ----------------------------------------------------------------
 
 
-def page_header(title: str, subtitle: str | None = None) -> None:
-    """Theme, the mandatory disclaimer (amber pill), title, and a banner on demo data."""
+def page_header(title: str, subtitle: str | None = None, aside: str | None = None) -> None:
+    """Theme, the mandatory disclaimer (amber pill), title, and a banner on demo data.
+    `aside`: optional HTML shown to the right of the title (a company logo)."""
     import streamlit as st
-    from ui import apply_theme, html_block, pill
+    from ui import apply_theme, brand_html, html_block, pill
 
     apply_theme()
+    html_block(brand_html())
     html_block(pill(DISCLAIMER, "amber"))
-    st.title(title)
-    if subtitle:
-        st.caption(subtitle)
+    if aside:
+        left, right = st.columns([5, 1], vertical_alignment="center")
+        with left:
+            st.title(title)
+            if subtitle:
+                st.caption(subtitle)
+        with right:
+            html_block(aside)
+    else:
+        st.title(title)
+        if subtitle:
+            st.caption(subtitle)
     meta = cached_meta()
     if meta.get("demo"):
         st.info(

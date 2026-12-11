@@ -6,8 +6,10 @@ import plotly.express as px
 import streamlit as st
 from common import company_label, load_all, mean_car_curve, page_header
 from shock import render_shock_sheet
+from ui import fullscreen_toggle
 
-st.set_page_config(page_title="Shock explorer · Key-Person Risk Radar", layout="wide")
+st.set_page_config(page_title="Shock explorer · Key-Person Risk Radar", layout="wide",
+                   initial_sidebar_state="collapsed")
 page_header("Shock explorer", "Every attention shock we detected, and how stocks moved.")
 
 data = load_all()
@@ -18,18 +20,25 @@ events = data["events"][~data["events"]["excluded"]].copy()
 events["person_name"] = events["person_id"].map(names).fillna(events["person_id"])
 events["company"] = [company_label(companies.get(c, c), c) for c in events["company_id"]]
 
-with st.sidebar:
-    has_tone = events["tone_rel"].notna().any()
-    signs = (st.multiselect("Type of news", ["negative", "neutral", "positive"],
+has_tone = events["tone_rel"].notna().any()
+f_sign, f_person, f_firm = st.columns(3) if has_tone else (None, *st.columns(2))
+signs = (f_sign.multiselect("Type of news", ["negative", "neutral", "positive"],
                             default=["negative", "neutral", "positive"])
-             if has_tone else ["negative", "neutral", "positive"])
-    persons = st.multiselect("Person", sorted(events["person_name"].unique()))
-    firms = st.multiselect("Company", sorted(events["company"].unique()))
+         if has_tone else ["negative", "neutral", "positive"])
+comp_name = events["company_id"].map(lambda c: companies.get(c, c))
+events["person_pick"] = events["person_name"] + " (" + comp_name + ")"
+leaders_of = events.groupby("company_id")["person_name"].apply(
+    lambda s: ", ".join(sorted(set(s))))
+events["company_pick"] = comp_name + " (" + events["company_id"].map(leaders_of) + ")"
+persons = f_person.multiselect("Person", sorted(events["person_pick"].unique()),
+                               help="Type a name or a company.")
+firms = f_firm.multiselect("Company", sorted(events["company_pick"].unique()),
+                           help="Type a company or one of its leaders.")
 view = events[events["sign"].isin(signs)]
 if persons:
-    view = view[view["person_name"].isin(persons)]
+    view = view[view["person_pick"].isin(persons)]
 if firms:
-    view = view[view["company"].isin(firms)]
+    view = view[view["company_pick"].isin(firms)]
 
 st.subheader("Mean cumulative abnormal return around the shock")
 curve = mean_car_curve(view, data["daily"])
@@ -38,12 +47,15 @@ if curve.empty:
 else:
     fig = px.line(
         curve, x="k", y="car", color="sign", markers=True, hover_data={"n": True},
-        color_discrete_map={"negative": "#d62728", "neutral": "#7f7f7f",
-                            "positive": "#2ca02c"},
+        color_discrete_map={"negative": "#B42318", "neutral": "#9A9394",
+                            "positive": "#2F6B4F"},
         labels={"k": "Trading days relative to the shock (J0)",
                 "car": "Mean cumulative abnormal return", "n": "shocks"},
     )
     fig.add_vline(x=0, line_dash="dash", line_color="grey")
+    fig.update_traces(hovertemplate="%{fullData.name}: %{y:+.2%} "
+                                    "(%{customdata[0]} shocks)<extra></extra>")
+    fig.update_layout(hovermode="x unified", legend_title_text="News")
     fig.update_yaxes(tickformat=".1%")
     st.plotly_chart(fig, width="stretch", theme=None)
     st.caption("Cumulated from J-10. A drift before J0 would signal that the news leaked or "
@@ -56,25 +68,28 @@ shown = table[["j0", "person_name", "company", "sign", "tone_rel", "z_wiki", "ca
 shown["car_0_2"] = shown["car_0_2"] * 100
 if shown["tone_rel"].isna().all():
     shown = shown.drop(columns=["tone_rel", "sign"])
-picked = st.dataframe(
-    shown,
-    hide_index=True,
-    width="stretch",
-    on_select="rerun",
-    selection_mode="single-row",
-    column_config={
-        "j0": st.column_config.DateColumn("Date (J0)"),
-        "person_name": "Person",
-        "company": "Company",
-        "sign": "News",
-        "tone_rel": st.column_config.NumberColumn("Tone", format="%.2f"),
-        "z_wiki": st.column_config.NumberColumn(
-            "Attention z", format="%.1f",
-            help="Standard deviations above the usual Wikipedia views"),
-        "car_0_2": st.column_config.NumberColumn(
-            "Abnormal return J0–J+2 (%)", format="%+.1f", help="Net of the market"),
-    },
-)
+full = fullscreen_toggle("shock_full")
+with st.container(key="shock_full_area"):
+    picked = st.dataframe(
+        shown,
+        hide_index=True,
+        width="stretch",
+        **({"height": 1200} if full else {}),
+        on_select="rerun",
+        selection_mode="single-row",
+        column_config={
+            "j0": st.column_config.DateColumn("Date (J0)"),
+            "person_name": "Person",
+            "company": "Company",
+            "sign": "News",
+            "tone_rel": st.column_config.NumberColumn("Tone", format="%.2f"),
+            "z_wiki": st.column_config.NumberColumn(
+                "Attention z", format="%.1f",
+                help="Standard deviations above the usual Wikipedia views"),
+            "car_0_2": st.column_config.NumberColumn(
+                "Abnormal return J0–J+2 (%)", format="%+.1f", help="Net of the market"),
+        },
+    )
 rows = picked.selection.rows if picked is not None else []
 if rows:
     ev = table.iloc[rows[0]]

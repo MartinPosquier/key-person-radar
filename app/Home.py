@@ -21,15 +21,17 @@ from common import (
 )
 from ui import (
     card_grid,
-    carousel_html,
     carousel_people,
-    carousel_window,
-    dots_html,
+    coverflow_html,
     esc,
+    footer_html,
     html_block,
+    marquee_html,
+    steps_html,
 )
 
-st.set_page_config(page_title="Key-Person Risk Radar", page_icon="📡", layout="wide")
+st.set_page_config(page_title="Key-Person Risk Radar", page_icon="📡", layout="wide",
+                   initial_sidebar_state="collapsed")
 
 data = load_all()
 meta = cached_meta()
@@ -43,36 +45,47 @@ page_header(
     f"{y0}–{y1}, and measure how their stock reacts when public attention on them spikes.",
 )
 
+html_block("""<style>
+h1 { text-align:center; max-width:none !important; margin:0 auto !important; }
+[data-testid="stCaptionContainer"] p { text-align:center; margin-left:auto; margin-right:auto; }
+[data-testid="stMarkdownContainer"]:has(.kpr-pill.amber) { text-align:center; }
+</style>""")
+
 # ---- search: straight to a leader's page (professor's feedback, 2026-12-08) -------------------
 directory = latest_year(scores).sort_values("person_name").drop_duplicates("person_id")
 labels = {r.person_id: person_label(r.person_name, r.company_name, r.company_id)
           for r in directory.itertuples()}
-found = st.selectbox("Search a leader or a company", list(labels), index=None,
-                     format_func=labels.get, key="home_search",
-                     placeholder="Type a name or a company, e.g. Huang or Nvidia")
+_, search_col, _ = st.columns([1, 2.2, 1])
+found = search_col.selectbox("Find a leader or a company", list(labels), index=None,
+                             format_func=labels.get, key="home_search",
+                             placeholder="Type a name or a company, e.g. Huang or Nvidia")
 if found is not None:
     st.session_state["person_id"] = found
     st.switch_page("pages/3_Person.py")
 
+html_block(marquee_html(sorted(scores["company_name"].dropna().unique())))
+
+# ---- how to read the site (can be closed; stays closed for the session) ---------------------
+if not st.session_state.get("guide_closed"):
+    html_block(steps_html([
+        ("Pick a leader", "Search above, browse the portraits below, or play the leader grid."),
+        ("Read V next to its benchmark",
+         "V says how much the stock moves on a big attention spike. Compare it with what "
+         "volatility alone predicts."),
+        ("Open a shock", "On a leader's page, choose a spike to see the stock, the attention "
+         "and the context of that day."),
+    ]))
+    _, close_col = st.columns([5, 1])
+    if close_col.button("Got it", key="guide_close", width="stretch"):
+        st.session_state["guide_closed"] = True
+        st.rerun()
+
 # ---- carousel (by surname, never sorted by V) ------------------------------------------------
 people = carousel_people(scores)
 if len(people):
-    i = st.session_state.get("carousel_i", 0) % len(people)
-    html_block(carousel_html(people, i))
-    _, prev_col, open_col, next_col, _ = st.columns([1, 1, 2, 1, 1])
-    if prev_col.button("‹", key="carousel_prev", width="stretch"):
-        st.session_state["carousel_i"] = carousel_window(len(people), i)[0]
-        st.rerun()
-    if next_col.button("›", key="carousel_next", width="stretch"):
-        st.session_state["carousel_i"] = carousel_window(len(people), i)[2]
-        st.rerun()
-    front = people.iloc[i]
-    if open_col.button("Open profile", key="carousel_open", help=f"Open {front.person_name}",
-                       width="stretch"):
-        st.session_state["person_id"] = front.person_id
-        st.switch_page("pages/3_Person.py")
-    html_block(dots_html(len(people), i))
-    st.caption("Carousel order is alphabetical by surname, not a ranking.")
+    st.iframe(coverflow_html(people), height=680)
+    st.caption("Drag, use the arrows or your keyboard to browse; click the front portrait to "
+               "open the profile. Alphabetical by surname, not a ranking.")
 
 # ---- key figures -----------------------------------------------------------------------------
 kept = int((~data["events"]["excluded"].astype(bool)).sum())
@@ -93,7 +106,7 @@ v_line = ("V, our stock-level estimate, mostly follows the stock's volatility"
              if calib.get("departures") is not None else "")
           + ": it is shown next to a volatility-only benchmark and never as a ranking of people.")
 html_block(
-    '<div class="kpr-card" style="margin-top:18px"><div class="tag">What we found</div>'
+    '<div class="kpr-card ink" style="margin-top:22px"><div class="tag">What we found</div>'
     f"<p>{esc(association_text(meta.get('association')))}</p>"
     f"<p class='kpr-muted'>{esc(v_line)}</p></div>"
 )
@@ -108,7 +121,7 @@ else:
     fig = go.Figure(
         go.Scatter(
             x=points["bench_pct"], y=points["v_pct"], mode="markers",
-            marker={"color": "#2DD4BF"},
+            marker={"color": "#7A1F2B"},
             text=[f"{r.company_name} ({r.year})<br>{gap_reading(r.gap_lo, r.gap_hi)}"
                   for r in points.itertuples()],
             hovertemplate="%{text}<br>volatility alone %{x:.1f}%<br>V %{y:.1f}% (estimate)"
@@ -120,7 +133,7 @@ else:
     )
     top = float(max(points["v_pct"].max(), points["bench_pct"].max()))
     fig.add_shape(type="line", x0=0, y0=0, x1=top, y1=top,
-                  line={"dash": "dash", "color": "#8B98A5"})
+                  line={"dash": "dash", "color": "#6F6869"})
     fig.update_layout(xaxis_title="Predicted from volatility alone (% of market value)",
                       yaxis_title="V (estimate, 5th–95th percentile interval)", height=460)
     st.plotly_chart(fig, width="stretch", theme=None)
@@ -130,3 +143,5 @@ else:
                f"says nothing more than volatility. The interval of the gap lies above zero for "
                f"{above} of {len(points)} points and below zero for {below}; about 5% on each "
                "side is expected by chance.")
+
+html_block(footer_html())

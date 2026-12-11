@@ -11,7 +11,7 @@ from plotly.subplots import make_subplots
 from ui import COLORS
 
 ROLES = {  # role -> (label, colour); top lane first
-    "crisis": ("Crisis (Huang)", "#F87171"),
+    "crisis": ("Crisis (Huang)", "#B42318"),
     "control": ("Control (without Huang)", COLORS["teal"]),
     "competing_news": ("Competing news", COLORS["amber"]),
 }

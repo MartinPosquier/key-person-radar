@@ -7,45 +7,58 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from common import (
+    cached_headlines,
     cached_meta,
     company_label,
     confidence_badge,
     fmt_gap,
     fmt_score,
     gap_reading,
+    headlines_for,
     load_all,
     page_header,
     plain_reading,
     v_reading,
 )
 from shock import render_shock_sheet, shock_label
-from ui import avatar, card, esc, html_block, pill
+from ui import card, esc, html_block, pill, portrait
 
 
 def fmt_pct(value) -> str:
     return "n/a" if value != value else f"{value:.1f}%"
 
-st.set_page_config(page_title="Person · Key-Person Risk Radar", layout="wide")
+st.set_page_config(page_title="Person · Key-Person Risk Radar", layout="wide",
+                   initial_sidebar_state="collapsed")
 data = load_all()
 scores = data["scores_named"]
 events = data["events"]
 
 persons = scores[["person_id", "person_name"]].drop_duplicates().sort_values("person_name")
 names = dict(zip(persons["person_id"], persons["person_name"], strict=True))
-chosen = st.session_state.get("person_id")  # set by the carousel of the home page
+from_link = st.query_params.get("person")  # link of the home carousel
+if from_link in names:
+    st.session_state["person_id"] = from_link
+    st.session_state.pop("person_pick", None)
+    del st.query_params["person"]
+chosen = st.session_state.get("person_id")  # set by the search, the grid or the link
 default_id = chosen if chosen in names else ("jensen_huang" if "jensen_huang" in names
                                              else next(iter(names)))
-person_id = st.sidebar.selectbox("Person", list(names), index=list(names).index(default_id),
-                                 format_func=names.get)
+head = st.container()
+pick_person, pick_year, _ = st.columns([2, 1, 3])
+latest_co = scores.sort_values("year").drop_duplicates("person_id", keep="last")
+works_at = dict(zip(latest_co["person_id"], latest_co["company_name"], strict=True))
+person_id = pick_person.selectbox(
+    "Person", list(names), index=list(names).index(default_id), key="person_pick",
+    format_func=lambda p: f"{names[p]} ({works_at.get(p, '')})",
+    help="Type a name or a company.")
 st.session_state["person_id"] = person_id
 
 rows = scores[scores["person_id"] == person_id].sort_values("year")
-year = st.sidebar.selectbox("Year", rows["year"].tolist()[::-1])
+year = pick_year.selectbox("Year", rows["year"].tolist()[::-1], key="person_year")
 r = rows[rows["year"] == year].iloc[0]
 meta = cached_meta()
 calib = meta.get("v_calibration", {})
 
-page_header(names[person_id])
 # n_events counts the signed shocks (with a measured tone) behind S- / S+; show the total too.
 window = (year - 2, year)
 mine_window = events[(events["person_id"] == person_id) & ~events["excluded"]
@@ -53,31 +66,6 @@ mine_window = events[(events["person_id"] == person_id) & ~events["excluded"]
 n_total, n_signed = len(mine_window), int(r.n_events)
 badge = (pill(f"Low confidence: {n_signed} signed shocks", "amber")
          if confidence_badge(n_signed) else "")
-html_block(
-    '<div style="display:flex;align-items:center;gap:18px;margin:4px 0 14px">'
-    f'{avatar(r.person_name, 64, centered=False)}<div><div class="kpr-muted">'
-    f'{esc(r.role)} of '
-    f'{esc(company_label(r.company_name, r.company_id))} · {esc(r.sector)} · {esc(r.region)} · '
-    f'{year} · {n_total} shocks in {window[0]}–{window[1]}</div>'
-    f'<div style="margin-top:6px">{badge}</div></div></div>'
-)
-mine_all = events[(events["person_id"] == person_id) & ~events["excluded"]]
-reading = plain_reading(r.person_name, r.company_name, mine_all, data["daily"], r.company_id)
-html_block('<div class="kpr-card" style="margin-bottom:14px"><div class="tag">In plain words'
-           f"</div><p>{esc(reading)}</p></div>")
-with st.expander("How to read the numbers on this page"):
-    st.markdown(
-        "- **Abnormal return**: how much the stock moved beyond what the whole market's move "
-        "predicts for it. 0% means the stock did exactly what the market did.\n"
-        "- **Attention spike (shock)**: a day when this person's Wikipedia page gets far more "
-        "views than usual (more than 3 standard deviations above the previous 60 days).\n"
-        "- **V**: how much the stock would move on an extreme spike, in % of market value. It "
-        "is an estimate for the stock, not the worth of the person.\n"
-        "- **Benchmark**: the same estimate built from the stock's volatility alone. When V is "
-        "close to it, the person adds nothing measurable beyond volatility.\n"
-        "- **S⁻ / S⁺**: sensitivity to bad and good news (0–10). They need the tone of the "
-        "press, which is not available yet.")
-st.info(v_reading(meta))
 
 
 def interval(lo, hi, unit="%") -> str:
@@ -101,12 +89,44 @@ cards = [
      f"interval {r.gap_lo:+.1f} to {r.gap_hi:+.1f} pts · {gap_txt}"
      if r.gap_lo == r.gap_lo else gap_txt, ""),
 ]
-for col, (label, value, sub, kind) in zip(st.columns(3), cards, strict=True):
-    with col:
-        html_block(card(label, value, sub, kind))
 
-ivals = [("V", r.v_pct, r.v_lo, r.v_hi, "#2DD4BF"),
-         ("Benchmark", r.bench_pct, r.bench_lo, r.bench_hi, "#F59E0B")]
+with head:
+    page_header(names[person_id])
+    photo_col, info_col = st.columns([1, 2.4], gap="large")
+    with photo_col:
+        html_block(f'<div class="kpr-hero-portrait">{portrait(r.person_name, person_id)}</div>')
+    with info_col:
+        html_block(
+            f'<div class="kpr-hero-meta">{esc(r.role)} of '
+            f'{esc(company_label(r.company_name, r.company_id))} · {esc(r.sector)} · '
+            f'{esc(r.region)} · {year} · {n_total} shocks in {window[0]}–{window[1]}'
+            f'{"<br>" + badge if badge else ""}</div>'
+            '<div class="kpr-hero-cards">'
+            + "".join(card(label, value, sub, kind) for label, value, sub, kind in cards)
+            + "</div>"
+        )
+        mine_all = events[(events["person_id"] == person_id) & ~events["excluded"]]
+        reading = plain_reading(r.person_name, r.company_name, mine_all, data["daily"],
+                                r.company_id)
+        html_block('<div class="kpr-card" style="margin-top:14px;height:auto">'
+                   f'<div class="tag">In plain words</div><p>{esc(reading)}</p></div>')
+
+with st.expander("How to read the numbers on this page"):
+    st.markdown(
+        "- **Abnormal return**: how much the stock moved beyond what the whole market's move "
+        "predicts for it. 0% means the stock did exactly what the market did.\n"
+        "- **Attention spike (shock)**: a day when this person's Wikipedia page gets far more "
+        "views than usual (more than 3 standard deviations above the previous 60 days).\n"
+        "- **V**: how much the stock would move on an extreme spike, in % of market value. It "
+        "is an estimate for the stock, not the worth of the person.\n"
+        "- **Benchmark**: the same estimate built from the stock's volatility alone. When V is "
+        "close to it, the person adds nothing measurable beyond volatility.\n"
+        "- **S⁻ / S⁺**: sensitivity to bad and good news (0–10). They need the tone of the "
+        "press, which is not available yet.")
+st.info(v_reading(meta))
+
+ivals = [("V", r.v_pct, r.v_lo, r.v_hi, "#7A1F2B"),
+         ("Benchmark", r.bench_pct, r.bench_lo, r.bench_hi, "#5E6B78")]
 fig = go.Figure()
 for label, mid, lo, hi, color in ivals:
     if mid != mid:
@@ -145,7 +165,7 @@ if mine["tone_rel"].notna().any():
     st.subheader("Abnormal return against tone")
 fig = px.scatter(
     mine, x="tone_rel", y="car_0_2", color="sign",
-    color_discrete_map={"negative": "#d62728", "neutral": "#7f7f7f", "positive": "#2ca02c"},
+    color_discrete_map={"negative": "#B42318", "neutral": "#9A9394", "positive": "#2F6B4F"},
     hover_data={"j0": "|%Y-%m-%d", "z_wiki": ":.1f"},
     labels={"tone_rel": "Tone relative to this person's usual press",
             "car_0_2": "Abnormal return J0 to J+2"},
@@ -155,13 +175,28 @@ if mine["tone_rel"].notna().any():
     st.plotly_chart(fig, width="stretch", theme=None)
 
 st.subheader("Timeline of shocks")
-fig = px.scatter(mine, x="j0", y="car_0_2", color="sign", size=mine["z_wiki"].clip(lower=1),
-                 color_discrete_map={"negative": "#d62728", "neutral": "#7f7f7f",
-                                     "positive": "#2ca02c"},
-                 labels={"j0": "Date", "car_0_2": "Abnormal return J0 to J+2"})
+news = cached_headlines()
+
+
+def first_headline(day) -> str:
+    rows = headlines_for(news, person_id, day, limit=1)
+    return rows["title"].iloc[0] if len(rows) else "no headline available for this day"
+
+
+timeline = mine.assign(headline=[first_headline(d) for d in mine["j0"]])
+fig = px.scatter(timeline, x="j0", y="car_0_2", color="sign",
+                 size=timeline["z_wiki"].clip(lower=1),
+                 color_discrete_map={"negative": "#B42318", "neutral": "#9A9394",
+                                     "positive": "#2F6B4F"},
+                 hover_data={"j0": "|%d %b %Y", "z_wiki": ":.1f", "car_0_2": ":.1%",
+                             "headline": True, "sign": False},
+                 labels={"j0": "Date", "car_0_2": "Abnormal return J0 to J+2",
+                         "z_wiki": "Attention z", "headline": "Headline"})
 fig.add_hline(y=0, line_color="grey")
 fig.update_yaxes(tickformat=".1%")
 st.plotly_chart(fig, width="stretch", theme=None)
+st.caption("Hover a point for the date, the size of the attention spike and the day's "
+           "headline when one is available.")
 
 st.subheader("What happened around a shock")
 by_attention = mine.sort_values("z_wiki", ascending=False).reset_index(drop=True)

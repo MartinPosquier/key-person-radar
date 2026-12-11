@@ -61,16 +61,16 @@ def render_shock_sheet(event, daily, person_name: str, company_name: str) -> Non
     else:
         fig = go.Figure()
         fig.add_bar(x=win["k"], y=win["views"], name="Wikipedia views", yaxis="y2",
-                    marker={"color": "rgba(45,212,191,0.35)"},
+                    marker={"color": "rgba(94,107,120,0.25)"},
                     hovertemplate="J%{x:+d}: %{y:,.0f} views<extra></extra>")
         fig.add_scatter(x=win["k"], y=win["price"], name="Stock price (J-1 = 100)",
-                        mode="lines+markers", line={"color": "#F59E0B", "width": 3},
+                        mode="lines+markers", line={"color": "#7A1F2B", "width": 2.5},
                         hovertemplate="J%{x:+d}: %{y:.1f}<extra></extra>")
-        fig.add_vline(x=0, line_dash="dash", line_color="#8B98A5")
-        fig.add_vrect(x0=-0.5, x1=2.5, fillcolor="rgba(245,158,11,0.08)", line_width=0)
+        fig.add_vline(x=0, line_dash="dash", line_color="#6F6869")
+        fig.add_vrect(x0=-0.5, x1=2.5, fillcolor="rgba(122,31,43,0.06)", line_width=0)
         fig.update_layout(
-            height=360, margin={"l": 10, "r": 10, "t": 30, "b": 40},
-            paper_bgcolor="#0B0F14", plot_bgcolor="#121821", font={"color": "#E6EDF2"},
+            height=400, margin={"l": 10, "r": 10, "t": 40, "b": 70},
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font={"color": "#1A1718"},
             legend={"orientation": "h", "y": 1.12},
             xaxis={"title": "Trading days relative to the spike (J0)", "dtick": 2},
             yaxis={"title": "Stock price, J-1 = 100"},

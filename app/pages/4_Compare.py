@@ -7,27 +7,24 @@ import streamlit as st
 from common import (
     cached_meta,
     company_label,
-    fmt_gap,
-    fmt_v,
     gap_reading,
     latest_year,
     load_all,
     logo_path,
     page_header,
-    person_label,
     v_reading,
 )
 from ui import esc, html_block, pill
 
-st.set_page_config(page_title="Compare · Key-Person Risk Radar", layout="wide")
+st.set_page_config(page_title="Compare · Key-Person Risk Radar", layout="wide",
+                   initial_sidebar_state="collapsed")
 page_header("Compare", "Two leaders and their companies' stocks, with the uncertainty.")
 st.info(v_reading(cached_meta()))
 
 data = load_all()
 latest = latest_year(data["scores_named"]).sort_values("person_name")
 latest = latest.drop_duplicates("person_id")  # one company per person in the pickers
-names = {r.person_id: person_label(r.person_name, r.company_name, r.company_id)
-         for r in latest.itertuples()}
+names = {r.person_id: f"{r.person_name} ({r.company_name})" for r in latest.itertuples()}
 ids = list(names)
 
 if len(ids) < 2:
@@ -84,16 +81,63 @@ fig.update_layout(barmode="group", yaxis={"range": [0, 10.5], "title": "Score (0
 if has_s:
     st.plotly_chart(fig, width="stretch", theme=None)
 
-for col, (_pid, r) in zip(st.columns(2), pair.iterrows(), strict=True):
-    with col:
-        st.markdown(f"**{r.person_name}**, {r.role} of "
-                    f"{company_label(r.company_name, r.company_id)} ({r.year})")
-        st.markdown(f"V of the stock: {fmt_v(r.v_pct, r.v_lo, r.v_hi)}")
-        st.markdown(f"Volatility alone: {fmt_v(r.bench_pct, r.bench_lo, r.bench_hi)}")
-        st.markdown(f"Gap: {fmt_gap(r.gap_pct, r.gap_lo, r.gap_hi)}, "
-                    f"{gap_reading(r.gap_lo, r.gap_hi)}")
-        st.markdown(f"Shocks with a measured tone: {int(r.n_events)}"
-                    + (" · :orange[low confidence]" if r.low_confidence else ""))
+
+
+def compare_cell(mid, lo, hi, unit="%", big=False) -> str:
+    if mid != mid:
+        return '<div class="val">n/a</div>'
+    sign = "+" if unit == " pts" else ""
+    interval = ("" if lo != lo or hi != hi
+                else f"<small>90% interval {lo:{sign}.1f} to {hi:{sign}.1f}{unit}</small>")
+    return (f'<div class="val{" big" if big else ""}">{mid:{sign}.1f}{unit}{interval}</div>')
+
+
+def compare_symbol(a_mid, b_mid, tol) -> tuple[str, bool, bool]:
+    """'>' or '<' when the two values differ by more than `tol` (a share of the larger value,
+    or points for the gap), '≈' when they are that close."""
+    if a_mid != a_mid or b_mid != b_mid:
+        return '<div class="sym eq">·</div>', False, False
+    if abs(a_mid - b_mid) <= tol(a_mid, b_mid):
+        return '<div class="sym eq" title="Within 10% of each other">≈</div>', False, False
+    if a_mid > b_mid:
+        return '<div class="sym">&gt;</div>', True, False
+    return '<div class="sym">&lt;</div>', False, True
+
+
+ra, rb = pair.iloc[0], pair.iloc[1]
+rows_html = [
+    '<div class="row"><div></div>'
+    f'<div class="head">{esc(ra.person_name)}<small>{esc(ra.company_name)} · {int(ra.year)}'
+    '</small></div><div></div>'
+    f'<div class="head">{esc(rb.person_name)}<small>{esc(rb.company_name)} · {int(rb.year)}'
+    "</small></div></div>"
+]
+def share(a, b):
+    return 0.10 * max(abs(a), abs(b))
+
+
+def points(a, b):
+    return 0.5
+
+
+for label, col, lo, hi, unit, tol in (
+        ("V of the stock (estimate)", "v_pct", "v_lo", "v_hi", "%", share),
+        ("Volatility alone (estimate)", "bench_pct", "bench_lo", "bench_hi", "%", share),
+        ("Gap V − volatility alone", "gap_pct", "gap_lo", "gap_hi", " pts", points)):
+    sym, a_big, b_big = compare_symbol(ra[col], rb[col], tol)
+    rows_html.append(
+        f'<div class="row"><div class="metric">{label}</div>'
+        f"{compare_cell(ra[col], ra[lo], ra[hi], unit, a_big)}{sym}"
+        f"{compare_cell(rb[col], rb[lo], rb[hi], unit, b_big)}</div>")
+rows_html.append(
+    '<div class="row"><div class="metric">Reading of the gap</div>'
+    f'<div>{esc(gap_reading(ra.gap_lo, ra.gap_hi))}</div><div></div>'
+    f'<div>{esc(gap_reading(rb.gap_lo, rb.gap_hi))}</div></div>')
+html_block(f'<div class="kpr-vs">{"".join(rows_html)}</div>')
+st.caption("The sign \\> or < marks a difference of more than 10% between the two values "
+           "(0.5 point for the gap); ≈ means they are within that. The 90% interval under "
+           "each value shows how uncertain it is. V and volatility describe the stocks, not "
+           "the people.")
 
 overlap = not (pair.iloc[0].s_minus_hi < pair.iloc[1].s_minus_lo
                or pair.iloc[1].s_minus_hi < pair.iloc[0].s_minus_lo)

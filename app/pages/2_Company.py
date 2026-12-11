@@ -15,8 +15,10 @@ from common import (
     page_header,
     v_reading,
 )
+from ui import avatar, card_grid, esc, html_block, image_uri
 
-st.set_page_config(page_title="Company · Key-Person Risk Radar", layout="wide")
+st.set_page_config(page_title="Company · Key-Person Risk Radar", layout="wide",
+                   initial_sidebar_state="collapsed")
 data = load_all()
 scores = data["scores_named"]
 
@@ -24,9 +26,23 @@ companies = (
     scores[["company_id", "company_name"]].drop_duplicates().sort_values("company_name")
 )
 names = dict(zip(companies["company_id"], companies["company_name"], strict=True))
-company_id = st.sidebar.selectbox("Company", list(names), format_func=names.get)
-
-page_header(names[company_id], "How the stock reacts to attention on its leaders.")
+from_link = st.query_params.get("company")  # link of the home carousel, Companies view
+if from_link in names:
+    st.session_state["company_pick"] = from_link
+    del st.query_params["company"]
+head = st.container()
+pick_col, _ = st.columns([1, 2])
+leaders_of = (scores.drop_duplicates(["company_id", "person_id"])
+              .groupby("company_id")["person_name"].apply(lambda s: ", ".join(sorted(s))))
+company_id = pick_col.selectbox(
+    "Company", list(names), key="company_pick",
+    format_func=lambda c: f"{names[c]} ({leaders_of.get(c, '')})",
+    help="Type a company or one of its leaders.")
+logo_uri = image_uri("logos", company_id)
+with head:
+    page_header(names[company_id], "How the stock reacts to attention on its leaders.",
+                aside=(f'<div class="kpr-co-logo"><img src="{logo_uri}" '
+                       f'alt="{esc(names[company_id])}"></div>') if logo_uri else None)
 st.info(v_reading(cached_meta()))
 
 rows = scores[scores["company_id"] == company_id].sort_values(["year", "person_name"])
@@ -35,22 +51,42 @@ last = dep.iloc[-1]
 
 latest = rows[rows["year"] == rows["year"].max()]
 ref = latest.loc[latest["v_pct"].idxmax()]  # one row for V, benchmark and gap
-c1, c2, c3 = st.columns(3)
-c1.metric(f"V, stock-level estimate ({last.year})", fmt_v(ref.v_pct, ref.v_lo, ref.v_hi),
-          help="Largest value over the company's tracked leaders.")
-c2.metric("Volatility alone", fmt_v(ref.bench_pct, ref.bench_lo, ref.bench_hi))
-c3.metric("Gap", fmt_gap(ref.gap_pct, ref.gap_lo, ref.gap_hi),
-          help=gap_reading(ref.gap_lo, ref.gap_hi))
+
+
+def big_pct(value) -> str:
+    return "n/a" if value != value else f"{value:.1f}%"
+
+
+def interval_txt(lo, hi, fmt="{:.1f}–{:.1f}%") -> str:
+    return "interval n/a" if lo != lo or hi != hi else "90% interval " + fmt.format(lo, hi)
+
+
+html_block(card_grid([
+    (f"V, stock-level estimate ({last.year})", big_pct(ref.v_pct),
+     f"Estimate · {interval_txt(ref.v_lo, ref.v_hi)} · largest over the tracked leaders"),
+    ("Volatility alone", big_pct(ref.bench_pct),
+     f"Estimate · {interval_txt(ref.bench_lo, ref.bench_hi)}"),
+    ("Gap V − volatility alone",
+     "n/a" if ref.gap_pct != ref.gap_pct else f"{ref.gap_pct:+.1f} pts",
+     f"{interval_txt(ref.gap_lo, ref.gap_hi, '{:+.1f} to {:+.1f} pts')} · "
+     f"{gap_reading(ref.gap_lo, ref.gap_hi)}"),
+]))
 
 st.subheader("By tracked leader, latest year")
+leaders = []
 for r in latest.itertuples():
-    badge = " · :orange[low confidence]" if r.low_confidence else ""
-    st.markdown(
-        f"**{r.person_name}** ({r.role}{', founder' if r.founder else ''}): "
-        f"S⁻ {fmt_score(r.s_minus)}, S⁺ {fmt_score(r.s_plus)}, "
-        f"V (stock-level) {fmt_v(r.v_pct, r.v_lo, r.v_hi)}, gap to volatility alone "
-        f"{fmt_gap(r.gap_pct, r.gap_lo, r.gap_hi)}{badge}"
+    badge = (' <span class="kpr-pill amber">low confidence</span>' if r.low_confidence else "")
+    leaders.append(
+        '<div class="kpr-card kpr-leader">'
+        f"{avatar(r.person_name, 64, centered=False, person_id=r.person_id)}<div>"
+        f'<div class="name">{esc(r.person_name)}</div>'
+        f'<div class="role">{esc(r.role)}{", founder" if r.founder else ""}</div>'
+        f'<div class="line">V (stock-level) {esc(fmt_v(r.v_pct, r.v_lo, r.v_hi))}</div>'
+        f'<div class="line kpr-muted">Gap to volatility alone '
+        f"{esc(fmt_gap(r.gap_pct, r.gap_lo, r.gap_hi))} · S⁻ {esc(fmt_score(r.s_minus))}, "
+        f"S⁺ {esc(fmt_score(r.s_plus))}{badge}</div></div></div>"
     )
+html_block(f'<div class="kpr-leaders">{"".join(leaders)}</div>')
 
 st.subheader("Yearly scores")
 metric = st.radio("Indicator", ["s_minus", "s_plus", "v_pct"], horizontal=True,

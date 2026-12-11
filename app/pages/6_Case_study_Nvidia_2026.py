@@ -17,7 +17,8 @@ from case_view import (
 from common import cached_case_study, page_header
 from ui import card_grid, esc, html_block
 
-st.set_page_config(page_title="Case study · Key-Person Risk Radar", layout="wide")
+st.set_page_config(page_title="Case study · Key-Person Risk Radar", layout="wide",
+                   initial_sidebar_state="collapsed")
 page_header("Case study: Nvidia 2026",
             "Jensen Huang's November 2026 crisis, day by day, outside the study period.")
 

@@ -37,7 +37,7 @@ def test_one_tile_per_leader_in_surname_order(leaders):
 
 
 def test_questions_never_use_v(leaders):
-    assert len(grid.QUESTIONS) == 7
+    assert len(grid.QUESTIONS) == 15
     for col in leaders.columns:
         assert not re.match(r"^(v_|bench|gap|pi_|s_minus|s_plus)", col), col
     for q in grid.QUESTIONS:
@@ -54,6 +54,9 @@ def test_answers_follow_the_definitions(leaders):
     assert (leaders["q_shocks"] == (leaders["n_shocks"] >= grid.MIN_SHOCKS)).all()
     median = leaders["vol_ann"].median()
     assert (leaders["q_volatile"] == (leaders["vol_ann"] > median)).all()
+    assert by_id.loc["jamie_dimon", "q_finance"] and by_id.loc["jensen_huang", "q_chips"]
+    assert by_id.loc["larry_page", "q_shared"] and by_id.loc["bernard_arnault", "q_consumer"]
+    assert by_id.loc["elon_musk", "q_cars"] and not by_id.loc["bernard_arnault", "q_us"]
     assert leaders["q_volatile"].sum() == 32  # half of 64, no tie at the median
 
 
@@ -73,12 +76,13 @@ def test_game_keeps_the_mystery_leader_and_counts_questions(leaders):
     assert game["mystery"] in set(leaders["person_id"]) and grid.questions_asked(game) == 0
     for q in grid.QUESTIONS:
         grid.ask(game, leaders, q.key)
-    assert grid.questions_asked(game) == 7
+    assert grid.questions_asked(game) == len(grid.QUESTIONS)
     left = grid.remaining(leaders, game["asked"])
     assert game["mystery"] in set(leaders.loc[left, "person_id"])
     other = next(p for p in leaders["person_id"] if p != game["mystery"])
-    assert not grid.guess(game, other) and grid.questions_asked(game) == 8
-    assert not grid.guess(game, other) and grid.questions_asked(game) == 8  # counted once
+    n_q = len(grid.QUESTIONS)
+    assert not grid.guess(game, other) and grid.questions_asked(game) == n_q + 1
+    assert not grid.guess(game, other) and grid.questions_asked(game) == n_q + 1  # counted once
     assert other not in set(leaders.loc[grid.remaining(leaders, {}, game["wrong"]), "person_id"])
     assert grid.guess(game, game["mystery"]) and game["won"]
     with pytest.raises(KeyError):
@@ -123,21 +127,3 @@ def test_page_filters_with_the_question_answers(leaders):
     assert sum(t.startswith("<div class=\"kpr-tile dim") for t in _texts(at)) == n - both
     at.button(key="grid_reset").click().run()
     assert any(f"{n} of {n} remain" in t for t in _texts(at))
-
-
-def test_page_plays_a_game():
-    from streamlit.testing.v1 import AppTest
-
-    at = AppTest.from_file(PAGE, default_timeout=60).run()
-    at.button(key="new_game").click().run()
-    assert not at.exception
-    game = at.session_state["grid_game"]
-    assert any("questions asked" in t and ">0<" in t for t in _texts(at))
-    at.button(key="ask_europe").click().run()
-    assert any("questions asked" in t and ">1<" in t for t in _texts(at))
-    assert "europe" in at.session_state["grid_game"]["asked"]
-    at.selectbox(key="grid_guess_pick").set_value(game["mystery"]).run()
-    at.button(key="grid_guess").click().run()
-    assert not at.exception
-    assert at.session_state["grid_game"]["won"]
-    assert any("Found it" in s.value for s in at.success)

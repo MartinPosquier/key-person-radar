@@ -16,19 +16,21 @@ from common import (
     page_header,
     v_reading,
 )
+from ui import fullscreen_toggle
 
-st.set_page_config(page_title="All estimates · Key-Person Risk Radar", layout="wide")
+st.set_page_config(page_title="All estimates · Key-Person Risk Radar", layout="wide",
+                   initial_sidebar_state="collapsed")
 page_header("All estimates", "Every company and tracked leader, in alphabetical order.")
 st.info(v_reading(cached_meta()))
 
 data = load_all()
 scores = data["scores_named"]
 
-with st.sidebar:
-    year = st.selectbox("Year", sorted(scores["year"].unique(), reverse=True))
-    regions = st.multiselect("Region", sorted(scores["region"].dropna().unique()))
-    sectors = st.multiselect("Sector", sorted(scores["sector"].dropna().unique()))
-    roles = st.multiselect("Role", sorted(scores["role"].dropna().unique()))
+f_year, f_region, f_sector, f_role = st.columns([1, 2, 2, 2])
+year = f_year.selectbox("Year", sorted(scores["year"].unique(), reverse=True))
+regions = f_region.multiselect("Region", sorted(scores["region"].dropna().unique()))
+sectors = f_sector.multiselect("Sector", sorted(scores["sector"].dropna().unique()))
+roles = f_role.multiselect("Role", sorted(scores["role"].dropna().unique()))
 
 view = scores[scores["year"] == year]
 for column, chosen in (("region", regions), ("sector", sectors), ("role", roles)):
@@ -51,16 +53,19 @@ table = view[["company_name", "person_name", "role", "region", "sector"]].assign
 if has_s:
     table = table.assign(s_minus=[fmt_score(r.s_minus) for r in rows],
                          s_plus=[fmt_score(r.s_plus) for r in rows])
-st.dataframe(
-    table,
-    hide_index=True,
-    width="stretch",
-    column_config={
-        "company_name": "Company", "person_name": "Tracked leader",
-        "v": "V, stock-level", "benchmark": "Volatility alone",
-        "gap": "Gap", "reading": "Reading of the gap", "s_minus": "S⁻", "s_plus": "S⁺",
-    },
-)
+full = fullscreen_toggle("est_full")
+with st.container(key="est_full_area"):
+    st.dataframe(
+        table,
+        hide_index=True,
+        width="stretch",
+        **({"height": 1200} if full else {}),
+        column_config={
+            "company_name": "Company", "person_name": "Tracked leader",
+            "v": "V, stock-level", "benchmark": "Volatility alone",
+            "gap": "Gap", "reading": "Reading of the gap", "s_minus": "S⁻", "s_plus": "S⁺",
+        },
+    )
 if has_s:
     st.caption("S⁻ and S⁺ are on a fixed 0–10 scale (same meaning every year).")
 else:
