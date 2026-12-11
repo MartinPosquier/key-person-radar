@@ -19,7 +19,8 @@ uses a fixed seed.
 
 ``python -m kpr.validation.placebo`` runs the placebos on the events table and writes
 `processed/validation/placebo_events.parquet` and `placebo_summary.csv` (real data only;
-``--out-dir`` otherwise). `unrelated_people` runs only when a panel of unrelated persons is
+``--out-dir`` otherwise; ``--events`` reads another events file, such as the news-confirmed
+robustness sample). `unrelated_people` runs only when a panel of unrelated persons is
 given (``--unrelated-panel``, same columns as the panel table).
 """
 
@@ -219,12 +220,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m kpr.validation.placebo",
                                      description="Placebo tests of dossier §11.3.")
     parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--events", type=Path,
+                        help="events parquet (default: events table), e.g. the news-confirmed "
+                             "robustness sample")
     parser.add_argument("--unrelated-panel", type=Path,
                         help="parquet panel of unrelated persons (athletes, actors)")
     parser.add_argument("--out-dir", type=Path, help="default: processed/validation/")
     args = parser.parse_args(argv)
 
-    events, panel = read_table("events"), read_table("panel")
+    events = pd.read_parquet(args.events) if args.events else read_table("events")
+    panel = read_table("panel")
     prices, market = read_table("prices"), read_table("market")
     unrelated = pd.read_parquet(args.unrelated_panel) if args.unrelated_panel else None
     placebo_events = run_placebos(events, panel, prices, market, unrelated_panel=unrelated,

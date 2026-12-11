@@ -148,7 +148,11 @@ def run_all(tables: Mapping[str, pd.DataFrame], *, variants: Mapping[str, Mappin
         kept = ES.select(events)
         scores[name] = score_fn(events)
         by_sign = kept.groupby("sign")["car_0_2"].mean()
+        n_sign = kept.loc[kept["tone_rel"].notna(), "sign"].value_counts()
         rows.append({"variant": name, "events": len(events), "kept": len(kept),
+                     "with_tone": int(kept["tone_rel"].notna().sum()),
+                     "n_neg_tone": int(n_sign.get("negative", 0)),
+                     "n_pos_tone": int(n_sign.get("positive", 0)),
                      "mean_car_neg": by_sign.get("negative", np.nan),
                      "mean_car_pos": by_sign.get("positive", np.nan),
                      "persons": int(scores[name].notna().sum()), "note": ""})
@@ -163,7 +167,7 @@ def run_all(tables: Mapping[str, pd.DataFrame], *, variants: Mapping[str, Mappin
         table.loc[name, "spearman"] = (both[name].corr(both["ref"], method="spearman")
                                        if len(both) > 2 else np.nan)
     table["upsets_ranking"] = table["spearman"] < UPSET_SPEARMAN
-    counts = ["events", "kept", "persons", "n_common"]
+    counts = ["events", "kept", "with_tone", "n_neg_tone", "n_pos_tone", "persons", "n_common"]
     table[counts] = table[counts].astype("Int64")
     return table, matrix
 
