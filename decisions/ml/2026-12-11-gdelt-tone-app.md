@@ -63,3 +63,10 @@ FNSPID + 3,249 GKG page titles, 2022-2025). Coordination message: show them on t
 - The shock sheet lists the day's titles under the cards (FNSPID titles also before 2022),
   then "Links to the GDELT articles are not in this version of the app yet" until #118. The
   app decodes HTML entities of GDELT page titles before escaping them.
+
+Update (2026-12-11, 19:47): contract #118 merged and data wrote `gdelt_articles` (617,717
+links, 121 persons, 2022-2025, from main 1b589ed). One export-app run: app/data/headlines.parquet
+now also holds 3,187 GDELT links on 738 person-days (2022: 1,561, 2023: 1,626; at most 5 per
+person-day, one per outlet first; nothing from 2024 on), next to the 1,055 titles; file size
+0.29 MB. The shock sheet shows the links where they exist; the "not in this version yet"
+fallback is gone wherever a link exists. Scores, events and the other app files are unchanged.
