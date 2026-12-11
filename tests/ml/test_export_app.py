@@ -200,3 +200,21 @@ def test_person_page_shows_the_news_context(tables, tmp_path, monkeypatch):
     html = " ".join(m.value for m in at.markdown)
     assert "What the news said" in html and "site0.com" in html and "javascript:" not in html
     st.cache_data.clear()
+
+
+def test_export_reads_the_frozen_table_once_the_contract_is_merged(tables, monkeypatch,
+                                                                    tmp_path):
+    """Contract #118: `gdelt_articles` read through read_table (fixture here), links exported."""
+    from kpr.schemas import TABLES
+
+    if "gdelt_articles" not in TABLES:
+        pytest.skip("contract gdelt_articles not merged yet")
+    monkeypatch.setenv("KPR_USE_FIXTURES", "1")
+    articles = X.load_gdelt_articles()
+    assert articles is not None and len(articles)
+    out = tmp_path / "app"
+    meta = X.export(out, tables, PERSONS, COMPANIES, None, None, "test", articles=articles)
+    links = common.load_headlines(data_dir=out)
+    assert len(links) == meta["gdelt_articles"]["links"] > 0
+    assert (links.groupby(["person_id", "date"]).size() <= X.ARTICLES_PER_DAY).all()
+    assert meta["gdelt_from"] == f"{articles['date'].min().year}-01-01"
