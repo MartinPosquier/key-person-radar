@@ -189,6 +189,7 @@ Column lists follow dossier §6.3, §7.7 and §10.6. Keys in bold.
 | earnings | data | **company_id, date**, quarter, source |
 | mandates | data | **person_id, company_id, role, start**, end, founder, birth_date |
 | headlines | data | **person_id, date, headline_id**, title, source |
+| gdelt_articles | data | **person_id, date, url**, domain, tone (GDELT GKG links, no title) |
 | ff_factors | data | **region, date**, mkt_rf, smb, hml, rf (decimals; region US or EU) |
 | panel | data | **person_id, date**, company_id, views, z_wiki, n_articles, z_news, tone_rel, ret, earnings_window, vix |
 | events | quant | **event_id**, person_id, company_id, date_utc, j0, z_wiki, z_news, n_articles, tone_rel, tone_neg_share, sign, car_0_2, car_m5_m1, car_0_1, car_0_5, excluded, exclusion_reason, is_natural_experiment, split |
