@@ -85,3 +85,17 @@ def test_robot_rule_skips_sparse_news_and_days_without_news():
     short = pd.DataFrame({"person_id": "p", "date": v["date"][:70], "n_articles": 5})
     out, removed = clean_wiki(v, short, 5.0, 2.0, 60)
     assert removed.empty  # the spike (day 80) is after the news coverage ends
+
+
+def test_robot_rule_applies_only_in_years_where_news_is_dense():
+    days = pd.date_range("2021-01-01", "2022-12-31")
+    views = pd.DataFrame({"page_id": "p", "date": days, "views_en": 100.0,
+                          "views_local": 0.0, "views_total": 100.0})
+    for spike in ("2021-09-01", "2022-09-01"):  # same robot-like spike in both years
+        views.loc[views.date == spike, ["views_en", "views_total"]] = 100_000.0
+    # Sparse news in 2021 (FNSPID-like), dense in 2022 (GKG-like); 2022 alone lifts the
+    # two-year share above 20 %, which used to switch the rule on for 2021 too.
+    n = np.where(days.year == 2022, 5, (np.arange(len(days)) % 20 == 0).astype(int))
+    news = pd.DataFrame({"person_id": "p", "date": days, "n_articles": n})
+    out, removed = clean_wiki(views, news, 5.0, 2.0, 60)
+    assert removed["date"].dt.strftime("%Y-%m-%d").tolist() == ["2022-09-01"]

@@ -107,9 +107,12 @@ def clean_wiki(wiki: pd.DataFrame, gdelt: pd.DataFrame | None, spike_z: float,
     """Set robot spikes to missing; return (cleaned table, removed rows).
 
     A spike counts as a robot only where the news source can confirm or deny it: on dates
-    covered by gdelt_daily, and for persons whose news series has articles on at least
-    `min_news_share` of those days. With a sparse source (FNSPID titles rarely name a person)
-    almost no spike would be "confirmed", and real attention shocks would be erased.
+    covered by gdelt_daily, and in the calendar years where the person's news series has
+    articles on at least `min_news_share` of the days. With a sparse source (FNSPID titles
+    rarely name a person) almost no spike would be "confirmed", and real attention shocks
+    would be erased. The share is taken per year because the source changes over time
+    (FNSPID, then GDELT GKG from 2022): dense GKG years must not switch the rule on for the
+    sparse FNSPID years of the same person.
     """
     out = wiki.copy()
     removed = []
@@ -120,10 +123,13 @@ def clean_wiki(wiki: pd.DataFrame, gdelt: pd.DataFrame | None, spike_z: float,
         if page_id not in by_person:
             continue  # company pages, or persons without GDELT rows
         news = by_person[page_id]
-        if (news > 0).mean() < min_news_share:
+        share = (news > 0).groupby(news.index.year).mean()
+        dense_years = set(share.index[share >= min_news_share])
+        if not dense_years:
             continue  # news too sparse to tell a robot from a real shock
         g = g[(g["date"] >= news.index.min()) & (g["date"] <= news.index.max())]
         mask = bot_spikes(g, news, spike_z, confirm_z, window)
+        mask &= pd.DatetimeIndex(g["date"]).year.isin(dense_years)
         if mask.any():
             idx = g.index[mask.values]
             removed.append(wiki.loc[idx, ["page_id", "date", "views_total"]])
