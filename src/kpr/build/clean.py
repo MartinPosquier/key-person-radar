@@ -103,13 +103,22 @@ def bot_spikes(views: pd.DataFrame, articles: pd.Series | None, spike_z: float,
 
 def clean_wiki(wiki: pd.DataFrame, gdelt: pd.DataFrame | None, spike_z: float,
                confirm_z: float, window: int,
-               min_news_share: float = 0.2) -> tuple[pd.DataFrame, pd.DataFrame]:
+               min_news_share: float = 0.2,
+               until: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Set robot spikes to missing; return (cleaned table, removed rows).
 
     A spike counts as a robot only where the news source can confirm or deny it: on dates
-    covered by gdelt_daily, and for persons whose news series has articles on at least
-    `min_news_share` of those days. With a sparse source (FNSPID titles rarely name a person)
-    almost no spike would be "confirmed", and real attention shocks would be erased.
+    covered by gdelt_daily, and in the calendar years where the person's news series has
+    articles on at least `min_news_share` of the days. With a sparse source (FNSPID titles
+    rarely name a person) almost no spike would be "confirmed", and real attention shocks
+    would be erased. The share is taken per year because the source changes over time
+    (FNSPID, then GDELT GKG from 2022): dense GKG years must not switch the rule on for the
+    sparse FNSPID years of the same person.
+
+    `until` (config `cleaning.robot_rule_until`): last day the rule may remove. Set to
+    2021-12-31 on 2026-12-11 so that GKG, which only covers 2022-2025, does not filter the
+    validation and test shocks by a rule the train shocks never went through
+    (decisions/data/2026-12-11-gdelt-tone-2022-2025.md).
     """
     out = wiki.copy()
     removed = []
@@ -120,10 +129,15 @@ def clean_wiki(wiki: pd.DataFrame, gdelt: pd.DataFrame | None, spike_z: float,
         if page_id not in by_person:
             continue  # company pages, or persons without GDELT rows
         news = by_person[page_id]
-        if (news > 0).mean() < min_news_share:
+        share = (news > 0).groupby(news.index.year).mean()
+        dense_years = set(share.index[share >= min_news_share])
+        if not dense_years:
             continue  # news too sparse to tell a robot from a real shock
         g = g[(g["date"] >= news.index.min()) & (g["date"] <= news.index.max())]
         mask = bot_spikes(g, news, spike_z, confirm_z, window)
+        mask &= pd.DatetimeIndex(g["date"]).year.isin(dense_years)
+        if until is not None:
+            mask &= (pd.DatetimeIndex(g["date"]) <= pd.Timestamp(until))
         if mask.any():
             idx = g.index[mask.values]
             removed.append(wiki.loc[idx, ["page_id", "date", "views_total"]])
@@ -276,7 +290,8 @@ def main(argv: list[str] | None = None) -> int:
             write_table(prices, "prices")
     if wiki is not None:
         wiki, removed = clean_wiki(wiki, gdelt, c.get("spike_z", 5.0), c.get("confirm_z", 2.0),
-                                   c.get("spike_window", 60), c.get("min_news_share", 0.2))
+                                   c.get("spike_window", 60), c.get("min_news_share", 0.2),
+                                   c.get("robot_rule_until"))
         if not args.check_only and len(removed):
             write_table(wiki, "wiki_views")
 

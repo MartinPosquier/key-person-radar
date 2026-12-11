@@ -25,6 +25,12 @@ Commands:
   # Every answer is cached; after 3 refusals in a row the run stops cleanly (exit code 2)
   # and the same command resumes later.
 
+Since 2026-12-11 (user decision: GKG for 2022-2025 only), --build keeps the older news
+(FNSPID titles) before the first cached GKG year and the GKG aggregates from then on, and
+records that switch (`bigquery_start`) in gdelt_daily's collection log for the panel. Each
+yearly query also keeps up to ARTICLES_PER_DAY article URLs per person-day with their tone
+(raw/gdelt/articles_<year>.parquet), at no extra byte, for the app's shock context.
+
 Without BigQuery (user's decision of 2026-11-28), --build combines FNSPID title counts
 (kpr.collect.fnspid --daily, until 2023) with the GDELT DOC 2.0 API (2024-2025: daily article
 counts and average tone; the API covers 2017 onward). tone_neg_share and tone_std stay
@@ -81,10 +87,17 @@ SELECT
   COUNT(DISTINCT url) AS n_articles,
   AVG(tone) AS tone_mean,
   SAFE_DIVIDE(COUNTIF(tone < 0), COUNT(tone)) AS tone_neg_share,
-  STDDEV_SAMP(tone) AS tone_std
+  STDDEV_SAMP(tone) AS tone_std{articles}
 FROM mentions
 GROUP BY person_id, day
 """
+
+# Article sample kept with each person-day (for the app's shock context): a deterministic,
+# tone-blind pick of at most `n` URLs with their tone. It reads no new column, so the bytes
+# scanned (and billed) do not change; only the small result grows.
+ARTICLES = """,
+  ARRAY_AGG(STRUCT(url, tone) ORDER BY FARM_FINGERPRINT(url) LIMIT {n}) AS articles"""
+ARTICLES_PER_DAY = 20
 
 
 def alias_rows(persons: list[dict]) -> list[tuple[str, str]]:
@@ -100,12 +113,15 @@ def alias_rows(persons: list[dict]) -> list[tuple[str, str]]:
     return sorted((pid, a) for pid, a in pairs if a not in ambiguous)
 
 
-def build_query(pairs: list[tuple[str, str]], start: str, end: str) -> str:
+def build_query(pairs: list[tuple[str, str]], start: str, end: str,
+                articles: int = 0) -> str:
+    """The aggregation query; `articles` > 0 adds a sample of that many URLs per person-day."""
     def lit(text: str) -> str:
         return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
     structs = ", ".join(f"STRUCT({lit(pid)} AS person_id, {lit(a)} AS alias)" for pid, a in pairs)
-    return QUERY.format(aliases=structs, table=TABLE, start=start, end=end)
+    extra = ARTICLES.format(n=int(articles)) if articles > 0 else ""
+    return QUERY.format(aliases=structs, table=TABLE, start=start, end=end, articles=extra)
 
 
 def extrapolate(month_bytes: int, month: str, period_start: str, period_end: str) -> float:
@@ -136,8 +152,8 @@ def dry_run_bytes(sql: str) -> int:
     return int(job.total_bytes_processed)
 
 
-def year_query(year: int, pairs: list[tuple[str, str]]) -> str:
-    return build_query(pairs, max(f"{year}-01-01", GKG_START), f"{year + 1}-01-01")
+def year_query(year: int, pairs: list[tuple[str, str]], articles: int = 0) -> str:
+    return build_query(pairs, max(f"{year}-01-01", GKG_START), f"{year + 1}-01-01", articles)
 
 
 def year_cap(estimate: int, max_bytes: int) -> int:
@@ -174,13 +190,36 @@ def write_raw_year(df: pd.DataFrame, path) -> None:
     os.replace(tmp, path)
 
 
+def url_domain(url: str) -> str:
+    """Host of a URL, lower case, without a leading "www."."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(str(url)).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def explode_articles(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per sampled article: person_id, date, url, domain, tone (no title)."""
+    cols = ["person_id", "date", "url", "domain", "tone"]
+    if "articles" not in df.columns or df.empty:
+        return pd.DataFrame(columns=cols)
+    rows = [(r.person_id, r.date, a["url"], a.get("tone"))
+            for r in df[["person_id", "date", "articles"]].itertuples(index=False)
+            if r.articles is not None for a in r.articles if a and a.get("url")]
+    out = pd.DataFrame(rows, columns=["person_id", "date", "url", "tone"])
+    out = out.drop_duplicates(["person_id", "date", "url"]).reset_index(drop=True)
+    out["domain"] = out["url"].map(url_domain)
+    out["tone"] = out["tone"].astype(float)
+    return out[cols]
+
+
 def run_year(year: int, pairs: list[tuple[str, str]], max_bytes: int) -> pd.DataFrame:
     """One real query for one year, unless the year is cached (one pass only, never rerun)."""
     path = raw_dir("gdelt") / f"{year}.parquet"
     if path.exists():
         log.info("%d: cached, not queried again", year)
         return read_raw_year(path)
-    sql = year_query(year, pairs)
+    sql = year_query(year, pairs, ARTICLES_PER_DAY)
     estimate = dry_run_bytes(sql)
     if estimate > max_bytes:
         raise RuntimeError(f"{year}: dry run says {estimate / 1e9:.1f} GB > cap "
@@ -190,11 +229,17 @@ def run_year(year: int, pairs: list[tuple[str, str]], max_bytes: int) -> pd.Data
              cap / 1e9)
     client, bq = _client()
     job = client.query(sql, job_config=bq.QueryJobConfig(maximum_bytes_billed=cap))
-    df = plain_dates(job.result().to_dataframe())
+    # Plain REST download (no BigQuery Storage API, which is billed separately).
+    df = plain_dates(job.result().to_dataframe(create_bqstorage_client=False))
+    links = explode_articles(df)
+    # The article sample is written first: the yearly file marks the year as done.
+    write_raw_year(links, raw_dir("gdelt") / f"articles_{year}.parquet")
+    df = df.drop(columns=["articles"], errors="ignore")
     write_raw_year(df, path)
     append_collection_log("gdelt", year=year, rows=len(df), bytes_estimated=estimate,
                           bytes_cap=cap, bytes_processed=job.total_bytes_processed,
-                          bytes_billed=job.total_bytes_billed, aliases=len(pairs))
+                          bytes_billed=job.total_bytes_billed, aliases=len(pairs),
+                          article_links=len(links))
     log.info("%d: %d rows, %.2f GB processed, %.2f GB billed", year, len(df),
              (job.total_bytes_processed or 0) / 1e9, (job.total_bytes_billed or 0) / 1e9)
     return df
@@ -347,6 +392,21 @@ def combine_sources(fnspid: pd.DataFrame | None, doc: pd.DataFrame | None,
     return out[["person_id", "date", "n_articles", "tone_mean", "tone_neg_share", "tone_std"]]
 
 
+def with_bigquery_tail(fnspid: pd.DataFrame | None, doc: pd.DataFrame | None, doc_start: str,
+                       bq: pd.DataFrame, bq_start: str) -> pd.DataFrame:
+    """Older news (FNSPID, DOC API if collected) before `bq_start`, BigQuery GKG from then on.
+
+    Without DOC API data, FNSPID runs up to `bq_start` (as in the table built before), so the
+    rows before `bq_start` are those of the FNSPID-only table.
+    """
+    before = combine_sources(fnspid, doc, doc_start if doc is not None else bq_start)
+    before = before[before["date"] < bq_start]
+    g = bq.assign(date=pd.to_datetime(bq["date"]))
+    g = g[g["date"] >= bq_start]
+    cols = ["person_id", "date", "n_articles", "tone_mean", "tone_neg_share", "tone_std"]
+    return pd.concat([before[cols], g[cols]], ignore_index=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="kpr.collect.gdelt")
     g = parser.add_mutually_exclusive_group(required=True)
@@ -440,15 +500,30 @@ def main(argv: list[str] | None = None) -> int:
 
     person_ids = sorted({p["person_id"] for p in persons})
     files = sorted(raw_dir("gdelt").glob("[0-9][0-9][0-9][0-9].parquet"))
-    if files:  # BigQuery route (task D5), if it was ever run
+    years = [int(f.stem) for f in files]
+    doc_start = params.get("news", {}).get("doc_api_start", "2024-01-01")
+    fn_path = raw_dir("fnspid") / "daily_counts.parquet"
+    doc_path = raw_dir("gdelt_doc") / "daily.parquet"
+    fn = pd.read_parquet(fn_path) if fn_path.exists() else None
+    doc = pd.read_parquet(doc_path) if doc_path.exists() else None
+    extra: dict = {}
+    if files and years[0] <= pd.Timestamp(period_start).year:  # GKG over the whole period
         raw = pd.concat([read_raw_year(f) for f in files], ignore_index=True)
         source = f"BigQuery GKG ({len(files)} yearly files)"
+    elif files:  # GKG for the last years only (user decision of 2026-12-11: 2022-2025)
+        if years != list(range(years[0], years[-1] + 1)):
+            raise RuntimeError(f"cached GKG years are not contiguous: {years}")
+        bq_start = f"{years[0]}-01-01"
+        bq = pd.concat([read_raw_year(f) for f in files], ignore_index=True)
+        raw = with_bigquery_tail(fn, doc, doc_start, bq, bq_start)
+        period_start = params["period"]["start"]
+        older = (f"FNSPID titles before {doc_start}, GDELT DOC API" if doc is not None
+                 else "FNSPID titles")
+        # Must not start with "BigQuery GKG": the panel then applies the source breaks.
+        source = (f"{older} before {bq_start}, BigQuery GKG from {bq_start} "
+                  f"({years[0]}-{years[-1]})")
+        extra = {"bigquery_start": bq_start, "bigquery_years": years}
     else:  # FNSPID route chosen by the user on 2026-11-28, completed by the DOC API
-        doc_start = params.get("news", {}).get("doc_api_start", "2024-01-01")
-        fn_path = raw_dir("fnspid") / "daily_counts.parquet"
-        doc_path = raw_dir("gdelt_doc") / "daily.parquet"
-        fn = pd.read_parquet(fn_path) if fn_path.exists() else None
-        doc = pd.read_parquet(doc_path) if doc_path.exists() else None
         raw = combine_sources(fn, doc, doc_start)
         period_start = params["period"]["start"]
         if doc is None:  # no news source after doc_start: stop the grid there, not zeros
@@ -458,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
                   f" GDELT DOC API from then on ({'ok' if doc is not None else 'missing'})")
     daily = build_daily(raw, person_ids, period_start, period_end, gp["min_articles_for_tone"])
     write_table(daily, "gdelt_daily")
-    append_collection_log("gdelt_daily", rows=len(daily), sources=source)
+    append_collection_log("gdelt_daily", rows=len(daily), sources=source, **extra)
     log.info("gdelt_daily: %d rows; source: %s", len(daily), source)
     return 0
 

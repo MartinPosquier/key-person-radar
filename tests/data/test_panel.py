@@ -130,3 +130,34 @@ def test_source_break_follows_gdelt_daily_provenance_not_raw_files(tmp_path):
     with log_path.open("a") as f:
         f.write(json.dumps({"sources": "BigQuery GKG (11 yearly files)"}) + "\n")
     assert gdelt_daily_from_bigquery(log_path)
+
+
+def test_news_breaks_keep_the_configured_switch_and_add_the_bigquery_start(tmp_path):
+    import json
+
+    from kpr.build.panel import news_breaks_from_log
+
+    log_path = tmp_path / "_collection_log.jsonl"
+    assert news_breaks_from_log(log_path, "2017-01-01") == ("2017-01-01",)  # as before
+    log_path.write_text(json.dumps({"sources": "FNSPID titles before 2022-01-01, BigQuery GKG "
+                                               "from 2022-01-01 (2022-2025)",
+                                    "bigquery_start": "2022-01-01"}) + "\n")
+    assert news_breaks_from_log(log_path, "2017-01-01") == ("2017-01-01", "2022-01-01")
+    with log_path.open("a") as f:
+        f.write(json.dumps({"sources": "BigQuery GKG (11 yearly files)"}) + "\n")
+    assert news_breaks_from_log(log_path, "2017-01-01") == ()
+
+
+def test_tone_rel_is_not_blanked_after_a_break_from_a_source_without_tone():
+    from kpr.build.panel import person_daily
+
+    days = pd.date_range("2021-09-01", "2022-04-30")
+    rng = np.random.default_rng(0)
+    after = days >= "2022-01-01"
+    gdelt = pd.DataFrame({"date": days, "n_articles": np.where(after, 50, 1),
+                          "tone_mean": np.where(after, rng.normal(-1, 1, len(days)), np.nan)})
+    d = person_daily(pd.Series(100.0, index=days), gdelt, "2021-09-01", "2022-04-30",
+                     ("2022-01-01",), 65)
+    assert d.loc["2022-01-01":"2022-03-06", "z_news"].isna().all()  # counts: new scale
+    assert d.loc["2022-01-20":"2022-03-06", "tone_rel"].notna().all()  # tone: GKG only
+    assert d.loc[:"2021-12-31", "tone_rel"].isna().all()

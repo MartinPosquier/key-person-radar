@@ -25,8 +25,11 @@ their mandates within the study period. Columns follow the frozen `panel` contra
   `min_trends_ratio` (when known), are left out. The decision for every person is saved in
   raw/quality/selection.csv. Step 4 (8 usable shocks) is downstream, after event detection.
   `selection.use_trends_filter: false` skips the Trends part (see decisions/data/).
-- News source break (no BigQuery: FNSPID until 2023, GDELT DOC API from 2024): z_news and
-  tone_rel are left missing for `news.source_break_blackout_days` days after the switch.
+- News source breaks, read from gdelt_daily's collection log (`news_breaks_from_log`): the
+  configured FNSPID -> DOC API switch (`news.doc_api_start`) and, since 2026-12-11, the switch
+  to BigQuery GKG (`bigquery_start`, 2022-01-01). z_news is left missing for
+  `news.source_break_blackout_days` days after each switch; tone_rel too, but only when the
+  old source had a tone (FNSPID has none, so GKG tone is usable from its first weeks).
 
 Usage: python -m kpr.build.panel [--allow-missing-gdelt] [--no-selection]
 """
@@ -124,7 +127,9 @@ def person_daily(views: pd.Series, gdelt: pd.DataFrame | None, start: str,
         for b in news_breaks:
             b0 = pd.Timestamp(b)
             gap = (df.index >= b0) & (df.index < b0 + pd.DateOffset(days=blackout_days))
-            df.loc[gap, ["z_news", "tone_rel"]] = np.nan
+            # tone_rel only mixes two sources if the old one had a tone (FNSPID has none).
+            mixed_tone = g.loc[g.index < b0, "tone_mean"].notna().any()
+            df.loc[gap, ["z_news", "tone_rel"] if mixed_tone else ["z_news"]] = np.nan
     else:
         df["n_articles"] = np.nan
         df["z_news"] = np.nan
@@ -174,6 +179,28 @@ def gdelt_daily_from_bigquery(log_path) -> bool:
     if not lines:
         return False
     return str(json.loads(lines[-1]).get("sources", "")).startswith("BigQuery GKG")
+
+
+def news_breaks_from_log(log_path, doc_api_start: str | None) -> tuple[str, ...]:
+    """Days where gdelt_daily's news source changes, from its last collection-log entry.
+
+    - BigQuery GKG over the whole period: one source, no break.
+    - Otherwise the configured FNSPID -> DOC API switch (`doc_api_start`) is kept as before,
+      and a `bigquery_start` recorded by the build (FNSPID until then, GKG after) is added.
+    """
+    import json
+    from pathlib import Path
+
+    if gdelt_daily_from_bigquery(log_path):
+        return ()
+    breaks = [doc_api_start] if doc_api_start else []
+    path = Path(log_path)
+    if path.exists():
+        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        bq_start = json.loads(lines[-1]).get("bigquery_start") if lines else None
+        if bq_start:
+            breaks.append(str(bq_start))
+    return tuple(sorted(set(breaks)))
 
 
 def mandate_spans(persons: list[dict], start: str, end: str) -> pd.DataFrame:
@@ -306,12 +333,12 @@ def main(argv: list[str] | None = None) -> int:
 
     exchanges = {c["company_id"]: c["exchange"] for c in load_universe()}
     news = params.get("news", {})
-    has_bigquery = gdelt_daily_from_bigquery(raw_dir("gdelt_daily") / "_collection_log.jsonl")
-    breaks = () if has_bigquery or "doc_api_start" not in news else (news["doc_api_start"],)
+    breaks = news_breaks_from_log(raw_dir("gdelt_daily") / "_collection_log.jsonl",
+                                  news.get("doc_api_start"))
     blackout = int(news.get("source_break_blackout_days", 65))
-    if breaks:
-        log.info("news source break on %s: z_news and tone_rel missing for %d days", breaks[0],
-                 blackout)
+    for b in breaks:
+        log.info("news source break on %s: z_news missing for %d days (tone_rel too when "
+                 "the old source had a tone)", b, blackout)
     panel = build_panel(spans, wiki, gdelt, prices, vix, earnings, exchanges, start, end, k,
                         breaks, blackout)
     write_table(panel, "panel")

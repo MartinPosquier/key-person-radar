@@ -106,3 +106,48 @@ def test_raw_year_with_bigquery_dbdate_reads_back_in_a_fresh_process(tmp_path):
     out = subprocess.run([sys.executable, "-c", code, str(legacy), str(fixed)],
                          capture_output=True, text=True)
     assert out.returncode == 0 and "DBDATE-READ-OK" in out.stdout, out.stderr
+
+
+def test_article_sample_reads_no_new_column_and_is_tone_blind():
+    from kpr.collect.gdelt import year_query
+
+    plain = year_query(2023, [("p", "jane doe")])
+    with_links = year_query(2023, [("p", "jane doe")], 20)
+    assert "ARRAY_AGG" not in plain
+    assert "ARRAY_AGG(STRUCT(url, tone) ORDER BY FARM_FINGERPRINT(url) LIMIT 20)" in with_links
+    # Same table columns, so the same bytes scanned (checked by dry run: 31.51 GB both ways).
+    for col in ("g.DATE", "g.Persons", "g.V2Tone", "g.DocumentIdentifier"):
+        assert with_links.count(col) == plain.count(col)
+    assert "Title" not in with_links and "Extras" not in with_links
+
+
+def test_explode_articles_gives_domain_url_and_tone_without_titles():
+    from kpr.collect.gdelt import explode_articles, url_domain
+
+    df = pd.DataFrame({
+        "person_id": ["p", "q"], "date": pd.to_datetime(["2023-05-02", "2023-05-03"]),
+        "n_articles": [3, 0],
+        "articles": [[{"url": "https://www.Reuters.com/a", "tone": -2.5},
+                      {"url": "https://www.Reuters.com/a", "tone": -2.5},
+                      {"url": "http://lesechos.fr/b?x=1", "tone": 1.0}], None]})
+    out = explode_articles(df)
+    assert list(out.columns) == ["person_id", "date", "url", "domain", "tone"]
+    assert len(out) == 2  # duplicate URL dropped, empty day gives nothing
+    assert out["domain"].tolist() == ["reuters.com", "lesechos.fr"]
+    assert url_domain("not a url") == ""
+
+
+def test_bigquery_tail_keeps_fnspid_before_and_gkg_from_its_first_year():
+    from kpr.collect.gdelt import with_bigquery_tail
+
+    fn = pd.DataFrame({"person_id": "p", "n_articles": [1, 2, 3],
+                       "date": pd.to_datetime(["2016-06-01", "2021-12-31", "2022-03-01"])})
+    bq = pd.DataFrame({"person_id": "p", "date": pd.to_datetime(["2022-01-01"]),
+                       "n_articles": [40], "tone_mean": [-1.0], "tone_neg_share": [0.7],
+                       "tone_std": [2.0]})
+    out = with_bigquery_tail(fn, None, "2017-01-01", bq, "2022-01-01").set_index("date")
+    # Without DOC API data FNSPID runs until GKG starts (not cut at doc_api_start).
+    assert out.loc["2016-06-01", "n_articles"] == 1 and out.loc["2021-12-31", "n_articles"] == 2
+    assert "2022-03-01" not in out.index.strftime("%Y-%m-%d")  # FNSPID dropped after the switch
+    assert out.loc["2022-01-01", "n_articles"] == 40 and out.loc["2022-01-01", "tone_mean"] == -1
+    assert np.isnan(out.loc["2021-12-31", "tone_mean"])

@@ -24,6 +24,7 @@ cleaning:                                           # dossier §6.4, task D10
   confirm_z: 2.0                                    # ...unless GDELT or the local page moves too
   spike_window: 60                                  # days of history for the robust z-score
   min_news_share: 0.20                              # robot rule only where news is dense enough
+  robot_rule_until: "2021-12-31"                    # GKG (2022+) must not filter val/test only
 news:                                               # task D8 without BigQuery
   doc_api_start: "2017-01-01"                       # FNSPID titles before, GDELT DOC API after
   source_break_blackout_days: 65                    # z_news missing after a source change (D11)
