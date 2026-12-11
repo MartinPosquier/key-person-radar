@@ -243,11 +243,22 @@ def load_gdelt_articles(paths: list[Path]) -> pd.DataFrame | None:
     return df[ARTICLE_COLUMNS]
 
 
-def gdelt_start(articles: pd.DataFrame | None) -> pd.Timestamp | None:
-    """First day GDELT covers: 1 January of the first year of the article sample."""
-    if articles is None or articles.empty:
+def gdelt_start(articles: pd.DataFrame | None,
+                events: pd.DataFrame | None = None) -> pd.Timestamp | None:
+    """First day GDELT covers: 1 January of the first year with an article link or a tone.
+
+    tone_rel has a single source, GDELT (FNSPID has no tone), so a toned event dates the
+    coverage even in a year whose article links were not kept (2022, queried before the
+    sample existed).
+    """
+    days = []
+    if articles is not None and not articles.empty:
+        days.append(articles["date"].min())
+    if events is not None and "tone_rel" in events and events["tone_rel"].notna().any():
+        days.append(pd.to_datetime(events.loc[events["tone_rel"].notna(), "j0"]).min())
+    if not days:
         return None
-    return pd.Timestamp(year=int(articles["date"].min().year), month=1, day=1)
+    return pd.Timestamp(year=int(min(days).year), month=1, day=1)
 
 
 def build_articles(articles: pd.DataFrame | None, events: pd.DataFrame,
@@ -334,11 +345,13 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
         meta["v_benchmark"] = stats
     if association:
         meta["association"] = association
-    if (start := gdelt_start(articles)) is not None:
+    if (start := gdelt_start(articles, frames["events"])) is not None:
         meta["gdelt_from"] = start.date().isoformat()
-        meta["gdelt_articles"] = {"links": len(links),
-                                  "person_days": int(links[["person_id", "date"]]
-                                                     .drop_duplicates().shape[0])}
+        meta["gdelt_articles"] = {
+            "links": len(links),
+            "person_days": int(links[["person_id", "date"]].drop_duplicates().shape[0]),
+            "years": ([] if articles is None
+                      else sorted(int(y) for y in articles["date"].dt.year.unique()))}
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     write_case_study(out_dir, case)
     sizes = {n: f"{(out_dir / f'{n}.parquet').stat().st_size / 1e6:.2f} MB" for n in frames}

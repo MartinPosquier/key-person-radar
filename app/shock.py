@@ -142,6 +142,11 @@ def render_news(event, start) -> None:
                    "No GDELT data in this export: the sign comes from the day's headlines.")
         return
     links = articles_for(cached_articles(), event["person_id"], shock_day(event))
+    link_years = cached_meta().get("gdelt_articles", {}).get("years", [])
+    if links.empty and shock_day(event).year not in link_years:
+        st.caption(f"GDELT gives this day's tone, but the article links of "
+                   f"{shock_day(event):%Y} were not kept by the collection.")
+        return
     if links.empty:
         st.caption("No GDELT article link was sampled for this person on the day of the spike "
                    "or the day before.")

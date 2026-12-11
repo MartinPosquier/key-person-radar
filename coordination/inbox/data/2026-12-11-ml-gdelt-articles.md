@@ -9,3 +9,7 @@ Why: the app's shock sheet shows, for each shock day, links to the day's GDELT a
 Urgency: medium, before ml's single export-app run after quant's new events. If the file is
   not there, ml will pass the yearly raw files to export_app with --articles (read only) and
   say so in the PR.
+Note: raw/gdelt/ has articles_2023, 2024 and 2025 but no articles_2022 (2022 was cached on
+  2026-12-08, before the article sample existed). The app then shows the 2022 tone without
+  links ("links of 2022 were not kept"). Re-querying 2022 (~24 GB) is the user's call, not a
+  request.

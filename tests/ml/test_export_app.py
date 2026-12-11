@@ -156,8 +156,19 @@ def test_export_writes_links_and_gdelt_start_without_test_years(tables, tmp_path
     assert (links["date"] < pd.Timestamp("2021-07-01")).all()
     shown = pd.read_parquet(out / "events.parquet")
     assert set(links["person_id"]) <= set(shown["person_id"])
-    meta = X.export(out, tables, PERSONS, COMPANIES, None, None, "test")  # no sample this run
+    assert meta["gdelt_articles"]["years"] == sorted(articles["date"].dt.year.unique())
+    untoned = {**tables, "events": ev.assign(tone_rel=float("nan"))}
+    meta = X.export(out, untoned, PERSONS, COMPANIES, None, None, "test")  # no GDELT this run
     assert "gdelt_from" not in meta and common.load_articles(data_dir=out) is None
+
+
+def test_gdelt_start_counts_toned_years_without_links():
+    ev = pd.DataFrame({"j0": pd.to_datetime(["2021-05-03", "2022-04-11"]),
+                       "tone_rel": [float("nan"), 0.7]})
+    links = pd.DataFrame({"date": pd.to_datetime(["2023-02-01"])})
+    assert X.gdelt_start(links, ev) == pd.Timestamp("2022-01-01")
+    assert X.gdelt_start(links) == pd.Timestamp("2023-01-01")
+    assert X.gdelt_start(None, ev.assign(tone_rel=float("nan"))) is None
 
 
 def _write(df: pd.DataFrame, path: Path) -> Path:
