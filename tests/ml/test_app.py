@@ -205,3 +205,51 @@ def test_plain_reading_is_an_association_in_percent():
     assert "4.0%" in text and "association" in text and "2 times" in text
     empty = common.plain_reading("Ann Lee", "Acme", events.iloc[:0], daily, "C")
     assert "no usable attention spike" in empty
+
+
+# ---- GDELT context of a shock (MR3, user request of 2026-12-11) ----------------------------
+
+
+def _event(day: str, tone=float("nan"), sign="neutral", **extra) -> pd.Series:
+    return pd.Series({"person_id": "p", "j0": pd.Timestamp(day), "date_utc": pd.Timestamp(day),
+                      "tone_rel": tone, "sign": sign, "tone_neg_share": 0.4, "n_articles": 12,
+                      **extra})
+
+
+def test_news_context_says_no_gdelt_data_before_its_start():
+    start = pd.Timestamp("2022-01-01")
+    old = common.news_context(_event("2021-06-01"), start)
+    assert old["label"] == common.NO_GDELT and not old["covered"]
+    assert old["n_articles"] != old["n_articles"]  # FNSPID counts are not GDELT's
+    assert common.news_context(_event("2023-03-01"), None)["label"] == common.NO_GDELT
+    finbert = common.news_context(_event("2019-01-02", sign="negative"), start)
+    assert finbert["label"] == "Bad news" and "FinBERT" in finbert["source"]
+    good = common.news_context(_event("2022-05-02", tone=1.8, sign="positive"), start)
+    assert (good["label"], good["source"], good["tone"]) == ("Good news", "GDELT tone", 1.8)
+    assert good["n_articles"] == 12 and good["neg_share"] == 0.4
+    gap = common.news_context(_event("2022-01-10"), start)
+    assert gap["label"] == "No tone" and gap["covered"]
+
+
+def test_news_context_uses_the_utc_day_of_the_spike():
+    # Spike on Friday 2021-12-31 (UTC), first trading session Monday 2022-01-03.
+    ev = _event("2022-01-03")
+    ev["date_utc"] = pd.Timestamp("2021-12-31 22:00", tz="UTC")
+    assert common.shock_day(ev) == pd.Timestamp("2021-12-31")
+    assert not common.has_gdelt(ev, pd.Timestamp("2022-01-01"))
+
+
+def test_articles_for_keeps_the_day_and_the_day_before(tmp_path):
+    assert common.load_articles(data_dir=tmp_path) is None
+    links = pd.DataFrame({"person_id": ["p", "p", "p", "q", "p"],
+                          "date": pd.to_datetime(["2022-05-05", "2022-05-04", "2022-05-03",
+                                                  "2022-05-05", "2022-05-05"]),
+                          "url": ["https://b.com/1", "https://a.com/2", "https://a.com/3",
+                                  "https://q.com/4", "ftp://x.com/5"],
+                          "domain": ["b.com", "a.com", "a.com", "q.com", "x.com"],
+                          "tone": [1.0, -2.0, 0.0, 0.0, 0.0]})
+    links.to_parquet(tmp_path / "articles.parquet")
+    got = common.articles_for(common.load_articles(data_dir=tmp_path), "p",
+                              pd.Timestamp("2022-05-05"))
+    assert got["url"].tolist() == ["https://b.com/1", "https://a.com/2"]
+    assert common.articles_for(None, "p", pd.Timestamp("2022-05-05")).empty

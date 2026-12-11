@@ -206,3 +206,16 @@ def test_export_hides_predictions_on_the_test_split(tables, tmp_path):
     ev = X.build_events(tables["events"], car_pred)
     assert ev.loc[ev["split"] == "test", "car_pred"].isna().all()
     assert ev.loc[ev["split"] != "test", "car_pred"].notna().all()
+
+
+def test_tone_outside_the_training_split_gives_no_s_minus_s_plus(features, tables, params):
+    """GDELT tone from 2022 only (validation): the models learned no tone effect (MR3)."""
+    ev = tables["events"].copy()
+    untrained = ev["split"] == "train"
+    ev.loc[untrained, ["tone_rel", "tone_neg_share"]] = np.nan
+    feats = features.copy()
+    cols = ["tone_rel", "tone_neg", "tone_pos", "tone_x_attention", "tone_x_founder"]
+    feats.loc[feats["event_id"].isin(ev.loc[untrained, "event_id"]), cols] = np.nan
+    assert ev.loc[~untrained, "tone_rel"].notna().any()
+    out = SE.build_sensitivities(ev, feats, params, ("train", "validation"), n_boot=0)
+    assert out.empty

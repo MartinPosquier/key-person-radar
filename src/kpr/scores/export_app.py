@@ -11,8 +11,11 @@ needs into app/data/, in the format checked by app/common.py:
   entities.parquet  display names, role, founder, region, sector, group
   meta.json         origin, export date, and the sanity checks of §10.7
   case_study.json   the Nvidia 2026 case (Q12 events + 2026 prices), when its data exists
+  articles.parquet  GDELT article links (domain + URL + tone, no title) of the shown shocks'
+                    day and the day before, when data's article sample exists; meta.json
+                    then records `gdelt_from`, the first day GDELT covers
 
-Run: python -m kpr.scores.export_app [--out DIR]
+Run: python -m kpr.scores.export_app [--out DIR] [--articles FILE ...]
 """
 
 from __future__ import annotations
@@ -202,6 +205,73 @@ def refresh_association(out_dir: Path, association: dict | None) -> dict:
     return meta
 
 
+# GDELT article links of the shock days (user request of 2026-12-11, MR3): data's sample of at
+# most 20 URLs per person-day (tone-blind pick), as person_id, date, url, domain, tone. No title:
+# the GKG gives none. The app shows the J0 day and the day before.
+ARTICLE_COLUMNS = ["person_id", "date", "url", "domain", "tone"]
+ARTICLES_PER_DAY = 5
+GDELT_ARTICLES = "interim/gdelt_articles.parquet"
+
+
+def _domain(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(str(url)).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _plain_day(dates: pd.Series) -> pd.Series:
+    """Dates as naive UTC days."""
+    d = pd.to_datetime(dates)
+    return (d.dt.tz_convert(None) if d.dt.tz is not None else d).dt.normalize()
+
+
+def load_gdelt_articles(paths: list[Path]) -> pd.DataFrame | None:
+    """The article sample from `paths` (existing files only), or None if there is none."""
+    found = [p for p in paths if p.exists()]
+    if not found:
+        return None
+    df = pd.concat([pd.read_parquet(p) for p in found], ignore_index=True)
+    missing = {"person_id", "date", "url"} - set(df.columns)
+    if missing:
+        raise ValueError(f"GDELT article files lack {sorted(missing)}: {found}")
+    if "domain" not in df:
+        df["domain"] = df["url"].map(_domain)
+    if "tone" not in df:
+        df["tone"] = np.nan
+    df["date"] = _plain_day(df["date"])
+    return df[ARTICLE_COLUMNS]
+
+
+def gdelt_start(articles: pd.DataFrame | None) -> pd.Timestamp | None:
+    """First day GDELT covers: 1 January of the first year of the article sample."""
+    if articles is None or articles.empty:
+        return None
+    return pd.Timestamp(year=int(articles["date"].min().year), month=1, day=1)
+
+
+def build_articles(articles: pd.DataFrame | None, events: pd.DataFrame,
+                   limit: int = ARTICLES_PER_DAY) -> pd.DataFrame:
+    """Links of each shown shock's UTC day and the day before, at most `limit` per person-day.
+
+    Only http(s) URLs. The pick is tone-blind and stable: one article per domain first, in URL
+    order, then the rest, so a day is not filled by one outlet.
+    """
+    if articles is None or articles.empty or events.empty:
+        return pd.DataFrame(columns=ARTICLE_COLUMNS)
+    day = _plain_day(events["date_utc"] if "date_utc" in events else events["j0"])
+    keys = pd.concat([pd.DataFrame({"person_id": events["person_id"], "date": day - pd.Timedelta(
+        days=k)}) for k in (0, 1)]).drop_duplicates()
+    out = articles.merge(keys, on=["person_id", "date"])
+    out = out[out["url"].astype(str).str.match(r"https?://", case=False)]
+    out = out.drop_duplicates(["person_id", "date", "url"]).sort_values(
+        ["person_id", "date", "url"])
+    out["_dup"] = out.duplicated(["person_id", "date", "domain"])
+    out = out.sort_values(["person_id", "date", "_dup", "url"], kind="stable")
+    out = out.groupby(["person_id", "date"]).head(limit)
+    return out[ARTICLE_COLUMNS].reset_index(drop=True)
+
+
 def sanity_checks(scores: pd.DataFrame, entities: pd.DataFrame) -> dict:
     """§10.7 checks, recorded in meta.json and logged (never silently 'fixed')."""
     latest = scores.loc[scores.groupby(["person_id", "company_id"])["year"].idxmax()]
@@ -228,7 +298,8 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
            source: str, demo: bool = False, calibration: dict | None = None,
            bench: pd.DataFrame | None = None,
            hidden_from: pd.Timestamp | None = None,
-           association: dict | None = None) -> dict:
+           association: dict | None = None,
+           articles: pd.DataFrame | None = None) -> dict:
     scores = tables["scores"]
     entities = build_entities(scores, tables["mandates"], persons, companies)
     frames = {
@@ -244,6 +315,14 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, df in frames.items():
         df.to_parquet(out_dir / f"{name}.parquet", index=False)
+    links = build_articles(articles, frames["events"])
+    if hidden_from is not None:
+        links = links[links["date"] < hidden_from].reset_index(drop=True)
+    links_path = out_dir / "articles.parquet"
+    if articles is not None:
+        links.to_parquet(links_path, index=False)
+    elif links_path.exists():
+        links_path.unlink()  # never leave links of another run next to these results
     meta = {"source": source, "demo": demo, "exported_at": date.today().isoformat(),
             "years": [int(scores["year"].min()), int(scores["year"].max())],
             "checks": sanity_checks(scores, entities)}
@@ -255,6 +334,11 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
         meta["v_benchmark"] = stats
     if association:
         meta["association"] = association
+    if (start := gdelt_start(articles)) is not None:
+        meta["gdelt_from"] = start.date().isoformat()
+        meta["gdelt_articles"] = {"links": len(links),
+                                  "person_days": int(links[["person_id", "date"]]
+                                                     .drop_duplicates().shape[0])}
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     write_case_study(out_dir, case)
     sizes = {n: f"{(out_dir / f'{n}.parquet').stat().st_size / 1e6:.2f} MB" for n in frames}
@@ -288,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None, help="default: app/data/")
     parser.add_argument("--events", type=Path, default=None,
                         help="events snapshot behind the published V (keeps its car_pred)")
+    parser.add_argument("--articles", type=Path, nargs="+", default=None,
+                        help=f"GDELT article sample(s); default: KPR_DATA_DIR/{GDELT_ARTICLES}")
     parser.add_argument("--association-only", action="store_true",
                         help="only refresh the headline comparison in meta.json")
     parser.add_argument("--case-only", action="store_true",
@@ -324,11 +410,14 @@ def main(argv: list[str] | None = None) -> int:
         "value_benchmark.parquet")
     bench = (pd.read_parquet(bench_path)
              if bench_path is not None and bench_path.exists() else None)
+    articles = None if use_fixtures() else load_gdelt_articles(
+        args.articles or [data_dir() / GDELT_ARTICLES])
+    log.info("GDELT article links: %s", "none" if articles is None else f"{len(articles):,}")
     export(args.out or APP_DATA, tables, _yaml_list("persons.yaml", "persons"),
            _yaml_list("universe.yaml", "companies"), car_pred, case,
            source="synthetic test fixtures" if use_fixtures() else "pipeline results",
            demo=use_fixtures(), calibration=calibration, bench=bench,
-           hidden_from=test_start(), association=association)
+           hidden_from=test_start(), association=association, articles=articles)
     return 0
 
 

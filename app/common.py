@@ -303,6 +303,90 @@ def headlines_for(headlines: pd.DataFrame | None, person_id: str, j0, days: int 
     return rows.sort_values("date", ascending=False).head(limit)
 
 
+# ---- GDELT context of a shock (user request of 2026-12-11, MR3) ---------------------------
+
+ARTICLE_COLUMNS = ("person_id", "date", "url", "domain", "tone")
+NEWS_LABELS = {"negative": "Bad news", "positive": "Good news", "neutral": "Neutral news"}
+NO_GDELT = "no GDELT data"
+
+
+def load_articles(data_dir: Path | None = None) -> pd.DataFrame | None:
+    """Optional app/data/articles.parquet (GDELT links: domain + URL + tone), or None."""
+    path = Path(data_dir or DATA_DIR) / "articles.parquet"
+    if not path.exists():
+        return None
+    df = pd.read_parquet(path)
+    if any(c not in df.columns for c in ARTICLE_COLUMNS):
+        return None
+    df["date"] = pd.to_datetime(df["date"])
+    return df
+
+
+def gdelt_from(meta: dict) -> pd.Timestamp | None:
+    """First day GDELT covers (meta.json `gdelt_from`), or None when the export has none."""
+    return pd.Timestamp(meta["gdelt_from"]) if meta.get("gdelt_from") else None
+
+
+def shock_day(event) -> pd.Timestamp:
+    """UTC day of the attention spike (date_utc), else the trading session J0."""
+    day = event.get("date_utc")
+    day = pd.Timestamp(event["j0"] if day is None or pd.isna(day) else day)
+    return (day.tz_convert(None) if day.tzinfo else day).normalize()
+
+
+def has_gdelt(event, start: pd.Timestamp | None) -> bool:
+    return start is not None and shock_day(event) >= start
+
+
+def news_context(event, start: pd.Timestamp | None) -> dict:
+    """Sign, tone and its source for one shock, with the display rule for missing data.
+
+    - from `start` (GDELT coverage) on: the sign and tone_rel of the events table; a shock
+      without tone_rel there lacked articles or tone history that day;
+    - before: "no GDELT data", unless quant's FinBERT fallback signed the shock from the day's
+      headlines (tone_rel empty, sign not neutral), which is then named as the source.
+    """
+    tone = event.get("tone_rel")
+    toned = tone is not None and not pd.isna(tone)
+    covered = has_gdelt(event, start)
+    sign = event["sign"]
+    if toned:
+        label, source = NEWS_LABELS.get(sign, sign), "GDELT tone"
+    elif sign in ("negative", "positive"):
+        label, source = NEWS_LABELS[sign], "headline tone (FinBERT)"
+    elif covered:
+        label, source = "No tone", "too few GDELT articles or tone history that day"
+    else:
+        label = NO_GDELT
+        source = f"GDELT covers {start:%Y} on" if start is not None else "no GDELT in this export"
+    def known(col: str) -> float:
+        x = event.get(col)
+        return float(x) if covered and x is not None and not pd.isna(x) else float("nan")
+
+    return {"covered": covered, "label": label, "source": source,
+            "tone": float(tone) if toned else float("nan"),
+            "neg_share": known("tone_neg_share"), "n_articles": known("n_articles")}
+
+
+def news_labels(events: pd.DataFrame, start: pd.Timestamp | None) -> pd.Series:
+    """news_context(...)["label"] for every row of `events`."""
+    return pd.Series([news_context(e, start)["label"] for _, e in events.iterrows()],
+                     index=events.index, dtype=object)
+
+
+def articles_for(articles: pd.DataFrame | None, person_id: str, day, days: int = 1,
+                 limit: int = 10) -> pd.DataFrame:
+    """GDELT links on the person from `day` - days to `day`, the shock day first."""
+    if articles is None or articles.empty:
+        return pd.DataFrame(columns=list(ARTICLE_COLUMNS))
+    day = pd.Timestamp(day).normalize()
+    rows = articles[(articles["person_id"] == person_id)
+                    & articles["date"].dt.normalize().between(day - pd.Timedelta(days=days),
+                                                              day)]
+    rows = rows[rows["url"].astype(str).str.match(r"https?://", case=False)]
+    return rows.sort_values(["date", "domain"], ascending=[False, True]).head(limit)
+
+
 def fmt_pct(value: float, signed: bool = True, digits: int = 1) -> str:
     """A return stored as a fraction, shown in percent (0.0123 -> "+1.2%")."""
     if value is None or pd.isna(value):
@@ -459,6 +543,11 @@ def cached_case_study() -> dict | None:
 @_cache
 def cached_headlines() -> pd.DataFrame | None:
     return load_headlines()
+
+
+@_cache
+def cached_articles() -> pd.DataFrame | None:
+    return load_articles()
 
 
 def hide_test_rows(frames: dict[str, pd.DataFrame], meta: dict) -> dict[str, pd.DataFrame]:

@@ -244,11 +244,20 @@ def build_sensitivities(events: pd.DataFrame, features: pd.DataFrame, params: di
     feat_cols = [c for c in features.columns if c != "event_id"]
     frame = modelling_frame(events, features, splits)
     train = modelling_frame(events, features, ("train",)).dropna(subset=["car_signed"])
+    min_signed = params["scores"].get("min_signed_events", 1)
+    n_train_signed = int(train["tone_rel"].notna().sum())
+    if n_train_signed < max(min_signed, 1):
+        # A model trained without tone has learned no tone effect: its "S-" and "S+" would be
+        # an attention sensitivity under another name, even where later windows have a tone
+        # (GDELT tone from 2022, validation split only). Decision 2026-12-11-gdelt-tone-app.
+        log.warning("S- and S+ are not estimable: the training split has %d signed events "
+                    "(minimum %d), so the models learned no tone effect", n_train_signed,
+                    min_signed)
+        return pd.DataFrame()
     model = model or load_predictive_model(feat_cols, train, "car_signed")
     years = sorted(frame["j0"].dt.year.unique().tolist())
     window = params["scores"]["window_years"]
-    profiles = window_profiles(frame, feat_cols, years, window,
-                               params["scores"].get("min_signed_events", 1))
+    profiles = window_profiles(frame, feat_cols, years, window, min_signed)
     if profiles.empty:
         log.warning("S- and S+ are not estimable: no window has enough signed events "
                     "(%d events, %d with a tone)", len(frame), int(frame["tone_rel"].notna().sum()))

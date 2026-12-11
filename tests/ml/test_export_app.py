@@ -104,3 +104,79 @@ def test_app_renders_on_an_export(exported, monkeypatch):
     assert not at.exception, [e.value for e in at.exception]
     assert not any("Demo mode" in i.value for i in at.info)  # real export: no demo banner
     st.cache_data.clear()
+
+
+# ---- GDELT article links of the shock days (MR3, user request of 2026-12-11) ----------------
+
+
+def _articles(events: pd.DataFrame) -> pd.DataFrame:
+    """Seven links per person-day on each shock day, the day before and two days before."""
+    rows = []
+    for e in events.itertuples():
+        day = pd.Timestamp(e.date_utc).tz_localize(None).normalize()
+        for k in (0, 1, 2):
+            for i in range(7):
+                rows.append({"person_id": e.person_id, "date": day - pd.Timedelta(days=k),
+                             "url": f"https://www.site{i % 3}.com/{e.event_id}/{k}/{i}",
+                             "tone": -1.0 + i})
+    rows.append({"person_id": events["person_id"].iloc[0], "date": rows[0]["date"],
+                 "url": "javascript:alert(1)", "tone": 0.0})
+    return pd.DataFrame(rows)
+
+
+def test_articles_keep_the_shock_day_and_the_day_before(tables, tmp_path):
+    ev = tables["events"]
+    path = tmp_path / "articles.parquet"
+    _articles(ev).to_parquet(path)
+    raw = X.load_gdelt_articles([path, tmp_path / "missing.parquet"])
+    assert set(raw["domain"]) >= {"site0.com", "site1.com", "site2.com"}  # www. dropped
+    links = X.build_articles(raw, ev, limit=5)
+    per_day = links.groupby(["person_id", "date"]).size()
+    assert per_day.max() <= 5
+    days = pd.to_datetime(ev["date_utc"]).dt.tz_localize(None).dt.normalize()
+    allowed = {(p, d - pd.Timedelta(days=k)) for p, d in zip(ev["person_id"], days, strict=True)
+               for k in (0, 1)}
+    assert set(zip(links["person_id"], links["date"], strict=True)) <= allowed
+    assert links["url"].str.startswith("https://").all()  # no other scheme reaches the app
+    first = links.groupby(["person_id", "date"]).head(3)  # one link per outlet first
+    assert (first.groupby(["person_id", "date"])["domain"].nunique() == 3).all()
+    assert X.load_gdelt_articles([tmp_path / "missing.parquet"]) is None
+    assert X.build_articles(None, ev).empty
+
+
+def test_export_writes_links_and_gdelt_start_without_test_years(tables, tmp_path):
+    ev = tables["events"]
+    articles = X.load_gdelt_articles([_write(_articles(ev), tmp_path / "a.parquet")])
+    out = tmp_path / "app"
+    meta = X.export(out, tables, PERSONS, COMPANIES, None, None, "test",
+                    hidden_from=pd.Timestamp("2021-07-01"), articles=articles)
+    links = common.load_articles(data_dir=out)
+    assert meta["gdelt_from"] == f"{articles['date'].min().year}-01-01"
+    assert len(links) == meta["gdelt_articles"]["links"] > 0
+    assert (links["date"] < pd.Timestamp("2021-07-01")).all()
+    shown = pd.read_parquet(out / "events.parquet")
+    assert set(links["person_id"]) <= set(shown["person_id"])
+    meta = X.export(out, tables, PERSONS, COMPANIES, None, None, "test")  # no sample this run
+    assert "gdelt_from" not in meta and common.load_articles(data_dir=out) is None
+
+
+def _write(df: pd.DataFrame, path: Path) -> Path:
+    df.to_parquet(path)
+    return path
+
+
+def test_person_page_shows_the_news_context(tables, tmp_path, monkeypatch):
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+
+    ev = tables["events"]
+    out = tmp_path / "app"
+    X.export(out, tables, PERSONS, COMPANIES, None, None, "test",
+             articles=X.load_gdelt_articles([_write(_articles(ev), tmp_path / "a.parquet")]))
+    monkeypatch.setattr(common, "DATA_DIR", out)
+    st.cache_data.clear()
+    at = AppTest.from_file(str(APP_DIR / "pages" / "3_Person.py"), default_timeout=60).run()
+    assert not at.exception, [e.value for e in at.exception]
+    html = " ".join(m.value for m in at.markdown)
+    assert "What the news said" in html and "site0.com" in html and "javascript:" not in html
+    st.cache_data.clear()

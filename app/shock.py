@@ -13,7 +13,20 @@ from __future__ import annotations
 
 import plotly.graph_objects as go
 import streamlit as st
-from common import cached_headlines, fmt_pct, headlines_for, shock_context, shock_window
+from common import (
+    NO_GDELT,
+    articles_for,
+    cached_articles,
+    cached_headlines,
+    cached_meta,
+    fmt_pct,
+    gdelt_from,
+    headlines_for,
+    news_context,
+    shock_context,
+    shock_day,
+    shock_window,
+)
 from ui import card, esc, html_block
 
 
@@ -80,13 +93,9 @@ def render_shock_sheet(event, daily, person_name: str, company_name: str) -> Non
         st.plotly_chart(fig, width="stretch", theme=None)
         st.caption("Shaded: the 3-day reaction window J0 to J+2. Dashed line: the spike (J0).")
 
+    render_news(event, gdelt_from(cached_meta()))
     news = headlines_for(cached_headlines(), event["person_id"], event["j0"])
-    st.markdown("**What the press said that day**")
-    if news.empty:
-        st.caption("No headline about this person is available for this day yet: free news "
-                   "data name leaders rarely before 2024. Headlines appear here as soon as the "
-                   "export includes them.")
-    else:
+    if not news.empty:  # titles only if an export ever ships them (none for GDELT)
         items = []
         for row in news.itertuples():
             title = esc(row.title)
@@ -94,4 +103,56 @@ def render_shock_sheet(event, daily, person_name: str, company_name: str) -> Non
                     if isinstance(row.url, str) and row.url.startswith("http") else title)
             items.append(f"<li>{link} <span class='kpr-muted'>· {esc(row.source)}, "
                          f"{row.date:%d %b %Y}</span></li>")
+        st.markdown("**Headlines that day**")
         html_block(f"<ul>{''.join(items)}</ul>")
+
+
+def _short_url(url: str, width: int = 70) -> str:
+    text = url.split("://", 1)[-1]
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def render_news(event, start) -> None:
+    """Sign, tone and GDELT article links of the shock day and the day before."""
+    news = news_context(event, start)
+    st.markdown("**What the news said**")
+    if news["label"] == NO_GDELT:
+        st.caption(f"No GDELT data for this day: GDELT tone and article links start on "
+                   f"{start:%d %B %Y}." if start is not None else
+                   "No GDELT data in this export: tone and article links are not available.")
+        return
+    tone = "n/a" if news["tone"] != news["tone"] else f"{news['tone']:+.2f}"
+    neg = ("n/a" if news["neg_share"] != news["neg_share"]
+           else fmt_pct(news["neg_share"], signed=False, digits=0))
+    n = "n/a" if news["n_articles"] != news["n_articles"] else f"{news['n_articles']:,.0f}"
+    kind = {"Bad news": "amber", "Good news": "teal"}.get(news["label"], "")
+    cards = [
+        ("News", news["label"], news["source"] if news["label"] == "No tone"
+         else f"sign from the {news['source']}", kind),
+        ("Tone against usual", tone, "GDELT tone that day minus the person's 90-day mean"),
+        ("Negative articles", neg, "share of the day's articles with a negative tone"),
+        ("Articles that day", n, "GDELT articles naming the person"),
+    ]
+    for col, item in zip(st.columns(4), cards, strict=True):
+        with col:
+            html_block(card(*item))
+    if not news["covered"]:
+        st.caption(f"No GDELT data for this day (GDELT starts on {start:%d %B %Y}): the sign "
+                   "comes from the day's headlines." if start is not None else
+                   "No GDELT data in this export: the sign comes from the day's headlines.")
+        return
+    links = articles_for(cached_articles(), event["person_id"], shock_day(event))
+    if links.empty:
+        st.caption("No GDELT article link was sampled for this person on the day of the spike "
+                   "or the day before.")
+        return
+    items = []
+    for row in links.itertuples():
+        tone_txt = "" if row.tone != row.tone else f" · tone {row.tone:+.1f}"
+        items.append(f'<li><b>{esc(row.domain)}</b> · <a href="{esc(row.url)}" '
+                     f'target="_blank" rel="noopener noreferrer">{esc(_short_url(row.url))}</a>'
+                     f"<span class='kpr-muted'> · {row.date:%d %b %Y}{tone_txt}</span></li>")
+    html_block(f"<ul>{''.join(items)}</ul>")
+    st.caption("A sample of the GDELT articles naming the person on the day of the spike and the "
+               "day before (picked without looking at the tone). GDELT gives no titles; the "
+               "tone is GDELT's own score of each article (below 0: negative wording).")
