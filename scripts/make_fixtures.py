@@ -148,6 +148,14 @@ def main() -> None:
         for _, s in shocks.iterrows() for j in range(3)
     ])
 
+    # Deterministic (no rng draw), so the other fixtures stay byte-identical.
+    gdelt_articles = pd.DataFrame([
+        {"person_id": s.person_id, "date": s.date,
+         "url": f"https://news{j}.example.com/{s.person_id}/{s.k}",
+         "domain": f"news{j}.example.com", "tone": float(s.tone) * (1.0 + 0.5 * j)}
+        for _, s in shocks.iterrows() for j in range(2)
+    ])
+
     # Panel -------------------------------------------------------------------------------
     panel_frames = []
     earn_days = set(earnings.date)
@@ -252,7 +260,8 @@ def main() -> None:
         "ff_factors": ff_factors,
         "prices": prices, "market": market, "vix": vix, "wiki_views": wiki_views,
         "gdelt_daily": gdelt_daily, "trends_ratio": trends_ratio, "earnings": earnings,
-        "mandates": mandates, "headlines": headlines, "panel": panel, "events": events,
+        "mandates": mandates, "headlines": headlines,
+        "gdelt_articles": gdelt_articles, "panel": panel, "events": events,
         "headlines_tone": headlines_tone, "features": features, "scores": scores,
     }
     for name, df in tables.items():

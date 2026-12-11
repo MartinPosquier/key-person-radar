@@ -70,6 +70,12 @@ TABLES: dict[str, Table] = {
             "person_id": STRING, "date": DATE, "headline_id": STRING, "title": STRING,
             "source": STRING,
         }),
+        # One row per GDELT GKG article naming the person that day (UTC); no title (the GKG
+        # title column is too heavy to scan). Link and tone only, for the app's shock context.
+        _t("gdelt_articles", "data", "interim", ["person_id", "date", "url"], {
+            "person_id": STRING, "date": DATE, "url": STRING, "domain": STRING,
+            "tone": FLOAT,
+        }),
         # Fama-French daily 3 factors, in decimals (not percent). Region "US" or "EU".
         _t("ff_factors", "data", "interim", ["region", "date"], {
             "region": STRING, "date": DATE, "mkt_rf": FLOAT, "smb": FLOAT, "hml": FLOAT,
