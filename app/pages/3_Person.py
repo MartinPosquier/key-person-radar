@@ -124,7 +124,7 @@ with st.expander("How to read the numbers on this page"):
         "- **Benchmark**: the same estimate built from the stock's volatility alone. When V is "
         "close to it, the person adds nothing measurable beyond volatility.\n"
         "- **S⁻ / S⁺**: sensitivity to bad and good news (0–10). They need the tone of the "
-        "press, which is not available yet.")
+        "press in the years the models learn from (2015–2021); GDELT tone starts in 2022.")
 st.info(v_reading(meta))
 
 ivals = [("V", r.v_pct, r.v_lo, r.v_hi, "#7A1F2B"),
@@ -144,14 +144,14 @@ fig.update_layout(height=200, showlegend=False, xaxis_title="% of market value (
 st.plotly_chart(fig, width="stretch", theme=None)
 
 if r.s_minus != r.s_minus and r.s_plus != r.s_plus:
-    st.caption("Sensitivity to bad and good news (S⁻ / S⁺) is not estimable yet: it needs the "
-               "tone of the press, which these shocks do not have.")
+    st.caption("Sensitivity to bad and good news (S⁻ / S⁺) is not estimable: the press tone "
+               "(GDELT) starts in 2022, after the years the models learn from (2015–2021).")
 else:
     s_cards = []
     for label, value, lo, hi in (("S⁻ · bad news", r.s_minus, r.s_minus_lo, r.s_minus_hi),
                                  ("S⁺ · good news", r.s_plus, r.s_plus_lo, r.s_plus_hi)):
         if value != value:
-            s_cards.append((label, "n/a", "Not estimable: no tone for these shocks."))
+            s_cards.append((label, "n/a", "Not estimable: no press tone before 2022."))
         else:
             s_cards.append((label, fmt_score(value), f"interval {lo:.1f}–{hi:.1f}"))
     for col, (label, value, sub) in zip(st.columns(2), s_cards, strict=True):

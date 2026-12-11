@@ -35,3 +35,15 @@ and why S- and S+ stay "not estimable" once some events have a tone.
    processed/validation/scar_robustness.csv.
 Why: dossier §3.1-3.2 (S- and S+ need a tone effect learned on training data), §7.3, §9.5
 (splits), §12.4 (honest display: say when data is missing rather than show a blank).
+
+Run of 2026-12-11 (single pass, on quant's events of PR #120, written 19:05):
+- features rebuilt (2,271 events x 64 columns); sensitivity: train split has 0 events with
+  tone_rel, so S- and S+ are not estimable (new rule); value: lambda 2.95 on 2 departures, V
+  median 5.98 %, unchanged (same CARs); smoothing: 405 person-years, V only.
+- export-app: 1,284 kept shocks shown (test years hidden: 439 events, 20,748 daily rows);
+  with tone_rel: 106 of 161 in 2022 and 128 of 166 in 2023; signs 2022: 31 bad / 8 good,
+  2023: 31 bad / 18 good; before 2022, 11 shocks keep a FinBERT sign (QR2). meta.json
+  gdelt_from = 2022-01-01; no article link (contract #118 not merged).
+- Home headline read from scar_robustness.csv: 0.85 vs 0.73, gap 0.12 [0.03, 0.21],
+  p = 0.006 (43 companies). Signs of 2022-2023 are descriptive only: the app says the curves
+  by type of news are not an estimated effect.

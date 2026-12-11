@@ -104,7 +104,7 @@ def render_news(event, start) -> None:
     news = news_context(event, start)
     st.markdown("**What the news said**")
     if news["label"] == NO_GDELT:
-        st.caption(f"No GDELT data for this day: GDELT tone and article links start on "
+        st.caption(f"No GDELT data for this day: GDELT coverage starts on "
                    f"{start:%d %B %Y}." if start is not None else
                    "No GDELT data in this export: tone and article links are not available.")
         return
@@ -116,7 +116,7 @@ def render_news(event, start) -> None:
     cards = [
         ("News", news["label"], news["source"] if news["label"] == "No tone"
          else f"sign from the {news['source']}", kind),
-        ("Tone against usual", tone, "GDELT tone that day minus the person's 90-day mean"),
+        ("Tone against usual", tone, "GDELT tone minus its 90-day mean"),
         ("Negative articles", neg, "share of the day's articles with a negative tone"),
         ("Articles that day", n, "GDELT articles naming the person"),
     ]

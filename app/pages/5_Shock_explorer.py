@@ -70,6 +70,8 @@ else:
     fig.update_layout(hovermode="x unified", legend_title_text="News")
     fig.update_yaxes(tickformat=".1%")
     st.plotly_chart(fig, width="stretch", theme=None)
+    st.caption("Curves by type of news are descriptive (signs come mostly from the GDELT tone "
+               "of 2022–2023): they are not an estimated effect of good or bad news.")
     st.caption("Cumulated from J-10. A drift before J0 would signal that the news leaked or "
                "was anticipated; the reaction window used by the model is J0 to J+2.")
 

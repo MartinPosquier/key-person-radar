@@ -556,8 +556,8 @@ GLOSSARY = {
                         "(more than 3 standard deviations above the previous 60 days).",
     "Abnormal return": "How much the stock moved beyond what the market's move predicts "
                        "for it. 0% means it did exactly what the market did.",
-    "S⁻": "Sensitivity to bad news, 0 to 10. Needs the tone of the press.",
-    "S⁺": "Sensitivity to good news, 0 to 10. Needs the tone of the press.",
+    "S⁻": "Sensitivity to bad news, 0 to 10. Needs the press tone in the training years.",
+    "S⁺": "Sensitivity to good news, 0 to 10. Needs the press tone in the training years.",
 }
 
 

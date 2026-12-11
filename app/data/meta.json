@@ -1,7 +1,7 @@
 {
   "source": "pipeline results",
   "demo": false,
-  "exported_at": "2026-12-09",
+  "exported_at": "2026-12-11",
   "years": [
     2015,
     2023
@@ -12,7 +12,7 @@
       "control": 4.457,
       "media": 7.15
     },
-    "low_confidence_person_years": 405,
+    "low_confidence_person_years": 394,
     "high_v_low_pi": [
       "jack_dorsey",
       "michael_oleary"
@@ -38,13 +38,19 @@
     "window": "[0,2]",
     "companies": 43,
     "n_real": 1281,
-    "n_placebo": 1215,
+    "n_placebo": 1212,
     "real": 0.8455904397273268,
-    "placebo_mean": 0.7276380266218051,
-    "gap": 0.1179524131055218,
-    "gap_lo": 0.0432409806351701,
-    "gap_hi": 0.200086217579104,
-    "p_two_sided": 0.0054029026500757,
+    "placebo_mean": 0.726145329149497,
+    "gap": 0.1194451105778297,
+    "gap_lo": 0.0319971549813687,
+    "gap_hi": 0.2126253217542027,
+    "p_two_sided": 0.0058521522084902,
     "source": "processed/validation/scar_robustness.csv"
+  },
+  "gdelt_from": "2022-01-01",
+  "gdelt_articles": {
+    "links": 0,
+    "person_days": 0,
+    "years": []
   }
 }
