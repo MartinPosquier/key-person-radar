@@ -251,5 +251,7 @@ def test_headlines_carry_gdelt_links_without_titles(tmp_path):
     got = common.headlines_for(loaded, "p", pd.Timestamp("2023-05-05"), limit=10)
     assert got["url"].tolist() == ["https://b.com/1", "https://a.com/2"]
     assert got["tone"].tolist() == [1.0, -2.0]
+    links.assign(title="Kind&#x2026; &amp; more").to_parquet(tmp_path / "headlines.parquet")
+    assert common.load_headlines(data_dir=tmp_path)["title"].iloc[0] == "Kind… & more"
     links.drop(columns="tone").to_parquet(tmp_path / "headlines.parquet")
     assert common.load_headlines(data_dir=tmp_path)["tone"].isna().all()

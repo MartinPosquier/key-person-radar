@@ -47,3 +47,19 @@ Run of 2026-12-11 (single pass, on quant's events of PR #120, written 19:05):
 - Home headline read from scar_robustness.csv: 0.85 vs 0.73, gap 0.12 [0.03, 0.21],
   p = 0.006 (43 companies). Signs of 2022-2023 are descriptive only: the app says the curves
   by type of news are not an estimated effect.
+
+Update (2026-12-11, evening): data rewrote the frozen `headlines` table (3,787 titles: 538
+FNSPID + 3,249 GKG page titles, 2022-2025). Coordination message: show them on the site.
+- MR2 rerun: FinBERT scored the 3,248 new titles (cache kept the old ones); headlines_tone
+  1,053 person-days. Features rebuilt: no train event changes (only finbert_net, for 163
+  validation, 167 test and 3 reserved events; test features are inputs, no CAR read). One
+  pre-2022 FinBERT day disappeared from data's table (Bob Chapek, 2020-02-25, 2 FNSPID
+  titles), with no effect on any train feature. Sensitivity, value and smoothing rerun:
+  scores, value and value_benchmark identical to the previous export (0 cells changed).
+- export-app (once, frozen tables only): app/data/headlines.parquet now holds the titles of
+  the shown shocks' UTC day and the day before, at most 5 per person-day (one per outlet first,
+  headline_id order, tone-blind), source = domain or "FNSPID", no URL, nothing from 2024 on:
+  1,055 titles on 388 person-days. The GDELT links (contract #118) will join the same file.
+- The shock sheet lists the day's titles under the cards (FNSPID titles also before 2022),
+  then "Links to the GDELT articles are not in this version of the app yet" until #118. The
+  app decodes HTML entities of GDELT page titles before escaping them.

@@ -99,58 +99,78 @@ def _short_url(url: str, width: int = 70) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+def _titles_html(titles) -> str:
+    items = [f"<li>{esc(row.title)} <span class='kpr-muted'>· {esc(row.source)}, "
+             f"{row.date:%d %b %Y}</span></li>" for row in titles.itertuples()]
+    return f"<ul>{''.join(items)}</ul>"
+
+
 def render_news(event, start) -> None:
-    """Sign, tone and GDELT article links of the shock day and the day before."""
+    """Sign, tone, the day's headlines and GDELT article links (spike day and the day before)."""
     news = news_context(event, start)
     st.markdown("**What the news said**")
     if news["label"] == NO_GDELT:
         st.caption(f"No GDELT data for this day: GDELT coverage starts on "
                    f"{start:%d %B %Y}." if start is not None else
                    "No GDELT data in this export: tone and article links are not available.")
-        return
-    tone = "n/a" if news["tone"] != news["tone"] else f"{news['tone']:+.2f}"
-    neg = ("n/a" if news["neg_share"] != news["neg_share"]
-           else fmt_pct(news["neg_share"], signed=False, digits=0))
-    n = "n/a" if news["n_articles"] != news["n_articles"] else f"{news['n_articles']:,.0f}"
-    kind = {"Bad news": "amber", "Good news": "teal"}.get(news["label"], "")
-    cards = [
-        ("News", news["label"], news["source"] if news["label"] == "No tone"
-         else f"sign from the {news['source']}", kind),
-        ("Tone against usual", tone, "GDELT tone minus its 90-day mean"),
-        ("Negative articles", neg, "share of the day's articles with a negative tone"),
-        ("Articles that day", n, "GDELT articles naming the person"),
-    ]
-    for col, item in zip(st.columns(4), cards, strict=True):
-        with col:
-            html_block(card(*item))
-    if not news["covered"]:
-        st.caption(f"No GDELT data for this day (GDELT starts on {start:%d %B %Y}): the sign "
-                   "comes from the day's headlines." if start is not None else
-                   "No GDELT data in this export: the sign comes from the day's headlines.")
-        return
-    links = headlines_for(cached_headlines(), event["person_id"], shock_day(event), limit=10)
-    links = links[links["url"].astype(str).str.match(r"https?://", case=False)]
+    else:
+        tone = "n/a" if news["tone"] != news["tone"] else f"{news['tone']:+.2f}"
+        neg = ("n/a" if news["neg_share"] != news["neg_share"]
+               else fmt_pct(news["neg_share"], signed=False, digits=0))
+        n = "n/a" if news["n_articles"] != news["n_articles"] else f"{news['n_articles']:,.0f}"
+        kind = {"Bad news": "amber", "Good news": "teal"}.get(news["label"], "")
+        cards = [
+            ("News", news["label"], news["source"] if news["label"] == "No tone"
+             else f"sign from the {news['source']}", kind),
+            ("Tone against usual", tone, "GDELT tone minus its 90-day mean"),
+            ("Negative articles", neg, "share of the day's articles with a negative tone"),
+            ("Articles that day", n, "GDELT articles naming the person"),
+        ]
+        for col, item in zip(st.columns(4), cards, strict=True):
+            with col:
+                html_block(card(*item))
+        if not news["covered"]:
+            st.caption(f"No GDELT data for this day (GDELT starts on {start:%d %B %Y}): the "
+                       "sign comes from the day's headlines." if start is not None else
+                       "No GDELT data in this export: the sign comes from the day's headlines.")
+
+    rows = headlines_for(cached_headlines(), event["person_id"], shock_day(event), limit=40)
+    is_link = rows["url"].astype(str).str.match(r"https?://", case=False)
+    titles = rows[~is_link & (rows["title"].astype(str).str.strip() != "")].head(6)
+    if len(titles):
+        st.markdown("**Headlines on the day of the spike and the day before**")
+        html_block(_titles_html(titles))
+        st.caption("A sample of the titles naming the person, picked without looking at their "
+                   "tone: FNSPID (up to 2023) and GDELT's article pages (from 2022).")
+    elif not news["covered"]:
+        st.caption("No headline about this person is available for this day.")
+    if news["covered"]:
+        render_links(event, rows[is_link])
+
+
+def render_links(event, links) -> None:
+    """GDELT article links (domain + URL + tone), or why there are none."""
     link_years = cached_meta().get("gdelt_articles", {}).get("years", [])
     if links.empty and not link_years:
-        st.caption("GDELT gives this day's tone; links to its articles are not in this version "
-                   "of the app yet.")
+        st.caption("Links to the GDELT articles are not in this version of the app yet.")
         return
     if links.empty and shock_day(event).year not in link_years:
-        st.caption(f"GDELT gives this day's tone, but the article links of "
-                   f"{shock_day(event):%Y} were not kept by the collection.")
+        st.caption(f"The GDELT article links of {shock_day(event):%Y} were not kept by the "
+                   "collection.")
         return
     if links.empty:
         st.caption("No GDELT article link was sampled for this person on the day of the spike "
                    "or the day before.")
         return
     items = []
-    for row in links.itertuples():
+    for row in links.head(10).itertuples():
         tone_txt = "" if row.tone != row.tone else f" · tone {row.tone:+.1f}"
         text = row.title or _short_url(row.url)
         items.append(f'<li><b>{esc(row.source)}</b> · <a href="{esc(row.url)}" '
                      f'target="_blank" rel="noopener noreferrer">{esc(text)}</a>'
                      f"<span class='kpr-muted'> · {row.date:%d %b %Y}{tone_txt}</span></li>")
+    st.markdown("**GDELT article links**")
     html_block(f"<ul>{''.join(items)}</ul>")
     st.caption("A sample of the GDELT articles naming the person on the day of the spike and the "
-               "day before (picked without looking at the tone). GDELT gives no titles; the "
-               "tone is GDELT's own score of each article (below 0: negative wording).")
+               "day before (picked without looking at the tone). The tone is GDELT's own score "
+               "of each article (below 0: negative wording).")

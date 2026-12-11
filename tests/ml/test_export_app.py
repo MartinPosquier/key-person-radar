@@ -192,13 +192,14 @@ def test_person_page_shows_the_news_context(tables, tmp_path, monkeypatch):
     ev = tables["events"]
     out = tmp_path / "app"
     X.export(out, tables, PERSONS, COMPANIES, None, None, "test",
-             articles=X.normalise_articles(_articles(ev)))
+             articles=X.normalise_articles(_articles(ev)), headlines=_titles(ev))
     monkeypatch.setattr(common, "DATA_DIR", out)
     st.cache_data.clear()
     at = AppTest.from_file(str(APP_DIR / "pages" / "3_Person.py"), default_timeout=60).run()
     assert not at.exception, [e.value for e in at.exception]
     html = " ".join(m.value for m in at.markdown)
     assert "What the news said" in html and "site0.com" in html and "javascript:" not in html
+    assert "Title 0 on p_" in html  # the day's titles, from the frozen headlines table
     st.cache_data.clear()
 
 
@@ -218,3 +219,56 @@ def test_export_reads_the_frozen_table_once_the_contract_is_merged(tables, monke
     assert len(links) == meta["gdelt_articles"]["links"] > 0
     assert (links.groupby(["person_id", "date"]).size() <= X.ARTICLES_PER_DAY).all()
     assert meta["gdelt_from"] == f"{articles['date'].min().year}-01-01"
+
+
+# ---- titles of data's frozen `headlines` table (FNSPID + GKG, 2026-12-11) -------------------
+
+
+def _titles(events: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for e in events.itertuples():
+        day = pd.Timestamp(e.date_utc).normalize()
+        for k in (0, 1, 3):
+            for i in range(7):
+                rows.append({"person_id": e.person_id, "date": day - pd.Timedelta(days=k),
+                             "headline_id": f"{e.event_id}-{k}-{i}",
+                             "title": f"Title {i} on {e.person_id}",
+                             "source": "fnspid:" if i == 6 else f"gkg:site{i % 3}.com"})
+    return pd.DataFrame(rows).drop_duplicates("headline_id")
+
+
+def test_titles_keep_the_shock_day_and_the_day_before(tables):
+    ev = tables["events"]
+    titles = X.build_titles(_titles(ev), ev, limit=5)
+    assert (titles.groupby(["person_id", "date"]).size() <= 5).all()
+    days = pd.to_datetime(ev["date_utc"]).dt.normalize()
+    allowed = {(p, d - pd.Timedelta(days=k)) for p, d in zip(ev["person_id"], days, strict=True)
+               for k in (0, 1)}
+    assert set(zip(titles["person_id"], titles["date"], strict=True)) <= allowed
+    assert set(titles["source"]) <= {"site0.com", "site1.com", "site2.com", "FNSPID"}
+    first = titles.groupby(["person_id", "date"]).head(4)  # one per outlet first
+    assert (first.groupby(["person_id", "date"])["source"].nunique() == 4).all()
+    assert (titles["url"] == "").all() and titles["tone"].isna().all()
+    assert X.build_titles(None, ev).empty
+
+
+def test_export_writes_titles_and_links_together_without_test_years(tables, tmp_path):
+    ev = tables["events"]
+    out = tmp_path / "app"
+    meta = X.export(out, tables, PERSONS, COMPANIES, None, None, "test",
+                    hidden_from=pd.Timestamp("2021-07-01"), headlines=_titles(ev),
+                    articles=X.normalise_articles(_articles(ev)))
+    news = common.load_headlines(data_dir=out)
+    titled = news["title"] != ""
+    assert titled.sum() == meta["headline_titles"]["titles"] > 0
+    assert (news.loc[~titled, "url"].str.startswith("https://")).all() and (~titled).any()
+    assert (news["date"] < pd.Timestamp("2021-07-01")).all()
+
+
+def test_fixture_headlines_table_exports(tables, monkeypatch, tmp_path):
+    monkeypatch.setenv("KPR_USE_FIXTURES", "1")
+    from kpr.utils.io import read_table
+
+    meta = X.export(tmp_path, tables, PERSONS, COMPANIES, None, None, "test",
+                    headlines=read_table("headlines"))
+    assert "headline_titles" in meta and "gdelt_from" in meta  # fixtures carry tone_rel

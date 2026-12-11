@@ -10,6 +10,7 @@ Owner: ml session.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 from pathlib import Path
@@ -290,7 +291,8 @@ def load_headlines(data_dir: Path | None = None) -> pd.DataFrame | None:
         df["url"] = ""
     if "tone" not in df.columns:
         df["tone"] = np.nan
-    df["title"] = df["title"].fillna("")
+    # GDELT page titles keep HTML entities ("&#x2026;"): decode once, the page escapes again.
+    df["title"] = df["title"].fillna("").map(html.unescape)
     return df
 
 

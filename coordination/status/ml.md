@@ -1,10 +1,12 @@
 # Status: ml
-Updated: 2026-12-11 19:35
+Updated: 2026-12-11 19:50
 Current: MR3 app with the GDELT tone in PR (branch ml/app-tone, rebased on #119, Alexandre's
   redesign): shock sheet with sign, tone, negative share, article count; "no GDELT data"
   before 2022; links only once contract #118 is merged. Single scores rerun + export-app done
   on quant's events of #120 (S-/S+ not estimable: no tone in training; V unchanged; headline
-  0.85 vs 0.73 [0.03, 0.21], p = 0.006). Waits for review; merge after the defense.
+  0.85 vs 0.73 [0.03, 0.21], p = 0.006). Then, on data's new headlines table: FinBERT rerun,
+  train features and scores unchanged, app/data/headlines.parquet with 1,055 titles (shock
+  day and day before, up to 2023). PR #121; waits for review; merge after the defense.
 Done: M1-M11, M13, MR1 (#57, #64, #67), MR2 (#68), app texts (#70), high-V check (#71),
   V + volatility benchmark (#77), app redesign (#79), test years hidden in the app (#80),
   clean names + carousel in surname order (#85), Leader grid page (#89), Streamlit Cloud deploy
