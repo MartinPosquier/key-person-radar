@@ -70,3 +70,13 @@ def test_scores_accept_missing_s_minus_s_plus():
     for col in ["s_minus_raw", "s_plus_raw", "s_minus", "s_plus"]:
         df[col] = float("nan")
     validate(df, "scores")
+
+
+def test_gdelt_articles_require_url_and_tone():
+    """GDELT links are keyed by URL and always carry the GKG tone (no title column)."""
+    df = pd.read_parquet(FIXTURES_DIR / "gdelt_articles.parquet")
+    assert "title" not in df.columns
+    with pytest.raises(SchemaError):
+        validate(df.drop(columns="tone"), "gdelt_articles")
+    with pytest.raises(SchemaError, match="duplicate keys"):
+        validate(pd.concat([df, df.head(1)]), "gdelt_articles")
