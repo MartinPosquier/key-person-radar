@@ -11,12 +11,18 @@ and why S- and S+ stay "not estimable" once some events have a tone.
    has none). Before GDELT's coverage (meta.json `gdelt_from`, 1 January of the first year of
    data's article sample, i.e. 2022) the sheet says "no GDELT data". A shock signed by quant's
    FinBERT fallback (QR2, headlines up to 2023) names that source instead.
-2. Export. `kpr.scores.export_app` writes app/data/articles.parquet (person_id, date, url,
-   domain, tone) from data's sample of at most 20 URLs per person-day (tone-blind pick in the
-   BigQuery query): only the shown shocks' day and the day before, at most 5 links per
-   person-day (one per outlet first, then URL order: still tone-blind), http(s) only, nothing
-   dated from the test boundary on. Source: interim/gdelt_articles.parquet (request to data,
-   coordination/inbox/data/2026-12-11-ml-gdelt-articles.md), or files given with --articles.
+2. Export. Article links reach the app as app/data/headlines.parquet, through the optional
+   `url` column that load_headlines already accepted: empty title, source = domain, url, and
+   GDELT's tone of the article. Only the shown shocks' UTC day and the day before, at most 5
+   links per person-day (one per outlet first, then URL order: tone-blind), http(s) only,
+   nothing dated from the test boundary on. Source: the frozen table `gdelt_articles` only,
+   once data's contract request (coordination/inbox/user/2026-12-11-contract-gdelt-articles.md)
+   is merged and the table written; never data's raw files (coordination message of
+   2026-12-11). Until then the export writes no links, and the sheet says the links are not in
+   this version yet. Links exist for 2023-2025 only (2022 was queried before the sample
+   existed), and 2024-2025 stay hidden until M12: today only 2023 shocks can show links.
+   meta.json `gdelt_from` = 1 January of the first year with a GDELT tone (tone_rel has no
+   other source) or a link.
 3. S- and S+. The predictive model and the training split are 2015-2021, before any GDELT
    tone: the model learned no tone effect. Windows of 2022-2023 may hold 30 signed events
    (validation split), but a standard bad-news or good-news shock fed to that model would only

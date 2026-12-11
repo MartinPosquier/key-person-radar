@@ -239,17 +239,17 @@ def test_news_context_uses_the_utc_day_of_the_spike():
     assert not common.has_gdelt(ev, pd.Timestamp("2022-01-01"))
 
 
-def test_articles_for_keeps_the_day_and_the_day_before(tmp_path):
-    assert common.load_articles(data_dir=tmp_path) is None
-    links = pd.DataFrame({"person_id": ["p", "p", "p", "q", "p"],
-                          "date": pd.to_datetime(["2022-05-05", "2022-05-04", "2022-05-03",
-                                                  "2022-05-05", "2022-05-05"]),
+def test_headlines_carry_gdelt_links_without_titles(tmp_path):
+    links = pd.DataFrame({"person_id": ["p", "p", "p", "q"],
+                          "date": pd.to_datetime(["2023-05-05", "2023-05-04", "2023-05-03",
+                                                  "2023-05-05"]),
+                          "title": ["", "", "", ""], "source": ["b.com", "a.com", "a.com", "q.com"],
                           "url": ["https://b.com/1", "https://a.com/2", "https://a.com/3",
-                                  "https://q.com/4", "ftp://x.com/5"],
-                          "domain": ["b.com", "a.com", "a.com", "q.com", "x.com"],
-                          "tone": [1.0, -2.0, 0.0, 0.0, 0.0]})
-    links.to_parquet(tmp_path / "articles.parquet")
-    got = common.articles_for(common.load_articles(data_dir=tmp_path), "p",
-                              pd.Timestamp("2022-05-05"))
+                                  "https://q.com/4"], "tone": [1.0, -2.0, 0.0, 0.0]})
+    links.to_parquet(tmp_path / "headlines.parquet")
+    loaded = common.load_headlines(data_dir=tmp_path)
+    got = common.headlines_for(loaded, "p", pd.Timestamp("2023-05-05"), limit=10)
     assert got["url"].tolist() == ["https://b.com/1", "https://a.com/2"]
-    assert common.articles_for(None, "p", pd.Timestamp("2022-05-05")).empty
+    assert got["tone"].tolist() == [1.0, -2.0]
+    links.drop(columns="tone").to_parquet(tmp_path / "headlines.parquet")
+    assert common.load_headlines(data_dir=tmp_path)["tone"].isna().all()

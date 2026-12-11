@@ -17,6 +17,6 @@ Done: M1-M11, M13, MR1 (#57, #64, #67), MR2 (#68), app texts (#70), high-V check
   distinguishable at J0 to J+2)
 Blocked: real run waits for quant's events with the GDELT tone. S-/S+ stay "not estimable":
   training 2015-2021 has no tone (new guard in build_sensitivities)
-Needs from others: data, interim/gdelt_articles.parquet (inbox/data/2026-12-11-ml-gdelt-articles.md);
+Needs from others: user, the `gdelt_articles` contract (links reach the app only after it);
   quant, events with the GDELT tone; user, deploy the app (docs/deploy.md) and send the URL
 Next: nothing scheduled. M12 (final test evaluation) only with the user's written go

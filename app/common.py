@@ -274,10 +274,10 @@ def plain_reading(person_name: str, company_name: str, events: pd.DataFrame,
 
 
 def load_headlines(data_dir: Path | None = None) -> pd.DataFrame | None:
-    """Optional app/data/headlines.parquet (person_id, date, title, source[, url]), or None.
+    """Optional app/data/headlines.parquet (person_id, date, title, source[, url, tone]), or None.
 
-    Written by the export once a news source with titles is available; the app shows the
-    shock without headlines until then.
+    The export writes the GDELT article links there (MR3): empty title, source = domain, url
+    and GDELT's tone of the article. The app shows the shock without links until then.
     """
     path = Path(data_dir or DATA_DIR) / "headlines.parquet"
     if not path.exists():
@@ -288,6 +288,9 @@ def load_headlines(data_dir: Path | None = None) -> pd.DataFrame | None:
     df["date"] = pd.to_datetime(df["date"])
     if "url" not in df.columns:
         df["url"] = ""
+    if "tone" not in df.columns:
+        df["tone"] = np.nan
+    df["title"] = df["title"].fillna("")
     return df
 
 
@@ -295,7 +298,7 @@ def headlines_for(headlines: pd.DataFrame | None, person_id: str, j0, days: int 
                   limit: int = 3) -> pd.DataFrame:
     """Up to `limit` headlines on the person from J0 - days to J0 (UTC days), newest first."""
     if headlines is None or headlines.empty:
-        return pd.DataFrame(columns=[*HEADLINE_COLUMNS, "url"])
+        return pd.DataFrame(columns=[*HEADLINE_COLUMNS, "url", "tone"])
     day = pd.Timestamp(j0).normalize()
     rows = headlines[(headlines["person_id"] == person_id)
                      & headlines["date"].dt.normalize().between(day - pd.Timedelta(days=days),
@@ -305,21 +308,8 @@ def headlines_for(headlines: pd.DataFrame | None, person_id: str, j0, days: int 
 
 # ---- GDELT context of a shock (user request of 2026-12-11, MR3) ---------------------------
 
-ARTICLE_COLUMNS = ("person_id", "date", "url", "domain", "tone")
 NEWS_LABELS = {"negative": "Bad news", "positive": "Good news", "neutral": "Neutral news"}
 NO_GDELT = "no GDELT data"
-
-
-def load_articles(data_dir: Path | None = None) -> pd.DataFrame | None:
-    """Optional app/data/articles.parquet (GDELT links: domain + URL + tone), or None."""
-    path = Path(data_dir or DATA_DIR) / "articles.parquet"
-    if not path.exists():
-        return None
-    df = pd.read_parquet(path)
-    if any(c not in df.columns for c in ARTICLE_COLUMNS):
-        return None
-    df["date"] = pd.to_datetime(df["date"])
-    return df
 
 
 def gdelt_from(meta: dict) -> pd.Timestamp | None:
@@ -372,19 +362,6 @@ def news_labels(events: pd.DataFrame, start: pd.Timestamp | None) -> pd.Series:
     """news_context(...)["label"] for every row of `events`."""
     return pd.Series([news_context(e, start)["label"] for _, e in events.iterrows()],
                      index=events.index, dtype=object)
-
-
-def articles_for(articles: pd.DataFrame | None, person_id: str, day, days: int = 1,
-                 limit: int = 10) -> pd.DataFrame:
-    """GDELT links on the person from `day` - days to `day`, the shock day first."""
-    if articles is None or articles.empty:
-        return pd.DataFrame(columns=list(ARTICLE_COLUMNS))
-    day = pd.Timestamp(day).normalize()
-    rows = articles[(articles["person_id"] == person_id)
-                    & articles["date"].dt.normalize().between(day - pd.Timedelta(days=days),
-                                                              day)]
-    rows = rows[rows["url"].astype(str).str.match(r"https?://", case=False)]
-    return rows.sort_values(["date", "domain"], ascending=[False, True]).head(limit)
 
 
 def fmt_pct(value: float, signed: bool = True, digits: int = 1) -> str:
@@ -543,11 +520,6 @@ def cached_case_study() -> dict | None:
 @_cache
 def cached_headlines() -> pd.DataFrame | None:
     return load_headlines()
-
-
-@_cache
-def cached_articles() -> pd.DataFrame | None:
-    return load_articles()
 
 
 def hide_test_rows(frames: dict[str, pd.DataFrame], meta: dict) -> dict[str, pd.DataFrame]:

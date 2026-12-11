@@ -126,9 +126,9 @@ def _articles(events: pd.DataFrame) -> pd.DataFrame:
 
 def test_articles_keep_the_shock_day_and_the_day_before(tables, tmp_path):
     ev = tables["events"]
-    path = tmp_path / "articles.parquet"
-    _articles(ev).to_parquet(path)
-    raw = X.load_gdelt_articles([path, tmp_path / "missing.parquet"])
+    raw = X.normalise_articles(_articles(ev).drop(columns="tone"))
+    assert raw["tone"].isna().all()
+    raw = X.normalise_articles(_articles(ev))
     assert set(raw["domain"]) >= {"site0.com", "site1.com", "site2.com"}  # www. dropped
     links = X.build_articles(raw, ev, limit=5)
     per_day = links.groupby(["person_id", "date"]).size()
@@ -140,17 +140,17 @@ def test_articles_keep_the_shock_day_and_the_day_before(tables, tmp_path):
     assert links["url"].str.startswith("https://").all()  # no other scheme reaches the app
     first = links.groupby(["person_id", "date"]).head(3)  # one link per outlet first
     assert (first.groupby(["person_id", "date"])["domain"].nunique() == 3).all()
-    assert X.load_gdelt_articles([tmp_path / "missing.parquet"]) is None
     assert X.build_articles(None, ev).empty
 
 
 def test_export_writes_links_and_gdelt_start_without_test_years(tables, tmp_path):
     ev = tables["events"]
-    articles = X.load_gdelt_articles([_write(_articles(ev), tmp_path / "a.parquet")])
+    articles = X.normalise_articles(_articles(ev))
     out = tmp_path / "app"
     meta = X.export(out, tables, PERSONS, COMPANIES, None, None, "test",
                     hidden_from=pd.Timestamp("2021-07-01"), articles=articles)
-    links = common.load_articles(data_dir=out)
+    links = common.load_headlines(data_dir=out)  # the app's optional url column (MR3)
+    assert (links["title"] == "").all() and (links["source"] == _domains(links)).all()
     assert meta["gdelt_from"] == f"{articles['date'].min().year}-01-01"
     assert len(links) == meta["gdelt_articles"]["links"] > 0
     assert (links["date"] < pd.Timestamp("2021-07-01")).all()
@@ -159,7 +159,7 @@ def test_export_writes_links_and_gdelt_start_without_test_years(tables, tmp_path
     assert meta["gdelt_articles"]["years"] == sorted(articles["date"].dt.year.unique())
     untoned = {**tables, "events": ev.assign(tone_rel=float("nan"))}
     meta = X.export(out, untoned, PERSONS, COMPANIES, None, None, "test")  # no GDELT this run
-    assert "gdelt_from" not in meta and common.load_articles(data_dir=out) is None
+    assert "gdelt_from" not in meta and common.load_headlines(data_dir=out) is None
 
 
 def test_gdelt_start_counts_toned_years_without_links():
@@ -171,9 +171,18 @@ def test_gdelt_start_counts_toned_years_without_links():
     assert X.gdelt_start(None, ev.assign(tone_rel=float("nan"))) is None
 
 
-def _write(df: pd.DataFrame, path: Path) -> Path:
-    df.to_parquet(path)
-    return path
+def _domains(links: pd.DataFrame) -> pd.Series:
+    return links["url"].str.extract(r"https?://(?:www\.)?([^/]+)")[0]
+
+
+def test_real_export_reads_no_article_file_before_the_contract(monkeypatch):
+    """Until `gdelt_articles` is a frozen table, the export reads no article file at all."""
+    from kpr.schemas import TABLES
+
+    if "gdelt_articles" in TABLES:
+        pytest.skip("contract merged: the table is read through read_table")
+    monkeypatch.setattr("kpr.utils.io.read_table", lambda name: pytest.fail(name))
+    assert X.load_gdelt_articles() is None
 
 
 def test_person_page_shows_the_news_context(tables, tmp_path, monkeypatch):
@@ -183,7 +192,7 @@ def test_person_page_shows_the_news_context(tables, tmp_path, monkeypatch):
     ev = tables["events"]
     out = tmp_path / "app"
     X.export(out, tables, PERSONS, COMPANIES, None, None, "test",
-             articles=X.load_gdelt_articles([_write(_articles(ev), tmp_path / "a.parquet")]))
+             articles=X.normalise_articles(_articles(ev)))
     monkeypatch.setattr(common, "DATA_DIR", out)
     st.cache_data.clear()
     at = AppTest.from_file(str(APP_DIR / "pages" / "3_Person.py"), default_timeout=60).run()

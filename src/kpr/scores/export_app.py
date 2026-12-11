@@ -11,11 +11,12 @@ needs into app/data/, in the format checked by app/common.py:
   entities.parquet  display names, role, founder, region, sector, group
   meta.json         origin, export date, and the sanity checks of §10.7
   case_study.json   the Nvidia 2026 case (Q12 events + 2026 prices), when its data exists
-  articles.parquet  GDELT article links (domain + URL + tone, no title) of the shown shocks'
-                    day and the day before, when data's article sample exists; meta.json
-                    then records `gdelt_from`, the first day GDELT covers
+  headlines.parquet GDELT article links of the shown shocks' day and the day before, from
+                    data's `gdelt_articles` table once its contract is merged: url, source =
+                    domain, tone, empty title (GDELT gives none)
+  meta.json also records `gdelt_from`, the first day GDELT covers (tone or links)
 
-Run: python -m kpr.scores.export_app [--out DIR] [--articles FILE ...]
+Run: python -m kpr.scores.export_app [--out DIR]
 """
 
 from __future__ import annotations
@@ -207,10 +208,12 @@ def refresh_association(out_dir: Path, association: dict | None) -> dict:
 
 # GDELT article links of the shock days (user request of 2026-12-11, MR3): data's sample of at
 # most 20 URLs per person-day (tone-blind pick), as person_id, date, url, domain, tone. No title:
-# the GKG gives none. The app shows the J0 day and the day before.
+# the GKG gives none. They reach the app as app/data/headlines.parquet (optional `url` column of
+# load_headlines), and only from the frozen table `gdelt_articles` (contract request
+# coordination/inbox/user/2026-12-11-contract-gdelt-articles.md): never from data's raw files.
 ARTICLE_COLUMNS = ["person_id", "date", "url", "domain", "tone"]
+HEADLINE_COLUMNS = ["person_id", "date", "title", "source", "url", "tone"]
 ARTICLES_PER_DAY = 5
-GDELT_ARTICLES = "interim/gdelt_articles.parquet"
 
 
 def _domain(url: str) -> str:
@@ -226,15 +229,25 @@ def _plain_day(dates: pd.Series) -> pd.Series:
     return (d.dt.tz_convert(None) if d.dt.tz is not None else d).dt.normalize()
 
 
-def load_gdelt_articles(paths: list[Path]) -> pd.DataFrame | None:
-    """The article sample from `paths` (existing files only), or None if there is none."""
-    found = [p for p in paths if p.exists()]
-    if not found:
+def load_gdelt_articles() -> pd.DataFrame | None:
+    """The frozen `gdelt_articles` table, or None while its contract or data's run is missing."""
+    from kpr.schemas import TABLES
+    from kpr.utils.io import read_table
+
+    if "gdelt_articles" not in TABLES:
+        log.info("no `gdelt_articles` table in the contracts yet: no article links exported")
         return None
-    df = pd.concat([pd.read_parquet(p) for p in found], ignore_index=True)
-    missing = {"person_id", "date", "url"} - set(df.columns)
-    if missing:
-        raise ValueError(f"GDELT article files lack {sorted(missing)}: {found}")
+    try:
+        df = read_table("gdelt_articles")
+    except FileNotFoundError as err:
+        log.warning("gdelt_articles not written yet: no article links exported (%s)", err)
+        return None
+    return normalise_articles(df)
+
+
+def normalise_articles(df: pd.DataFrame) -> pd.DataFrame:
+    """person_id, date (naive UTC day), url, domain, tone."""
+    df = df.copy()
     if "domain" not in df:
         df["domain"] = df["url"].map(_domain)
     if "tone" not in df:
@@ -283,6 +296,12 @@ def build_articles(articles: pd.DataFrame | None, events: pd.DataFrame,
     return out[ARTICLE_COLUMNS].reset_index(drop=True)
 
 
+def as_headlines(links: pd.DataFrame) -> pd.DataFrame:
+    """Article links in the app's headlines format: empty title, source = domain."""
+    out = links.assign(title="", source=links["domain"])
+    return out[HEADLINE_COLUMNS].reset_index(drop=True)
+
+
 def sanity_checks(scores: pd.DataFrame, entities: pd.DataFrame) -> dict:
     """§10.7 checks, recorded in meta.json and logged (never silently 'fixed')."""
     latest = scores.loc[scores.groupby(["person_id", "company_id"])["year"].idxmax()]
@@ -329,9 +348,9 @@ def export(out_dir: Path, tables: dict[str, pd.DataFrame], persons: list[dict],
     links = build_articles(articles, frames["events"])
     if hidden_from is not None:
         links = links[links["date"] < hidden_from].reset_index(drop=True)
-    links_path = out_dir / "articles.parquet"
+    links_path = out_dir / "headlines.parquet"
     if articles is not None:
-        links.to_parquet(links_path, index=False)
+        as_headlines(links).to_parquet(links_path, index=False)
     elif links_path.exists():
         links_path.unlink()  # never leave links of another run next to these results
     meta = {"source": source, "demo": demo, "exported_at": date.today().isoformat(),
@@ -385,8 +404,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None, help="default: app/data/")
     parser.add_argument("--events", type=Path, default=None,
                         help="events snapshot behind the published V (keeps its car_pred)")
-    parser.add_argument("--articles", type=Path, nargs="+", default=None,
-                        help=f"GDELT article sample(s); default: KPR_DATA_DIR/{GDELT_ARTICLES}")
     parser.add_argument("--association-only", action="store_true",
                         help="only refresh the headline comparison in meta.json")
     parser.add_argument("--case-only", action="store_true",
@@ -423,8 +440,7 @@ def main(argv: list[str] | None = None) -> int:
         "value_benchmark.parquet")
     bench = (pd.read_parquet(bench_path)
              if bench_path is not None and bench_path.exists() else None)
-    articles = None if use_fixtures() else load_gdelt_articles(
-        args.articles or [data_dir() / GDELT_ARTICLES])
+    articles = None if use_fixtures() else load_gdelt_articles()
     log.info("GDELT article links: %s", "none" if articles is None else f"{len(articles):,}")
     export(args.out or APP_DATA, tables, _yaml_list("persons.yaml", "persons"),
            _yaml_list("universe.yaml", "companies"), car_pred, case,
