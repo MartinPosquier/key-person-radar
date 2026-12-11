@@ -49,9 +49,14 @@
   },
   "gdelt_from": "2022-01-01",
   "gdelt_articles": {
-    "links": 0,
-    "person_days": 0,
-    "years": []
+    "links": 3187,
+    "person_days": 738,
+    "years": [
+      2022,
+      2023,
+      2024,
+      2025
+    ]
   },
   "headline_titles": {
     "titles": 1055,
