@@ -108,8 +108,9 @@ def test_estimability_on_training_years_without_tone():
     assert (train["signed"] == 0).all() and not train["estimable"].any()
     assert est.loc[2022, "signed"] == 20 and not est.loc[2022, "estimable"]
     assert est.loc[2023, "signed"] == 40 and est.loc[2023, "estimable"]
-    text = TC.verdict(est)
+    text = TC.verdict(est, 30)
     assert "not estimable on the training period" in text and "2023" in text
+    assert "at most 0 signed events" in text
 
 
 def test_min_signed_events_reads_ml_params():

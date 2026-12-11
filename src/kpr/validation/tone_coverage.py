@@ -144,13 +144,14 @@ def estimability(events: pd.DataFrame, params: Mapping | None = None, *,
     return pd.DataFrame(rows).set_index("year")
 
 
-def verdict(table: pd.DataFrame) -> str:
+def verdict(table: pd.DataFrame, min_signed: int) -> str:
     """One sentence on where S- / S+ (and H2, which rests on them) can be estimated."""
     train = table[table["train_only"]]
     ok = table.index[table["estimable"]].tolist()
-    train_ok = train["estimable"].any()
-    parts = [f"training windows: {int(train['signed'].sum())} signed events in total, "
-             + ("S-/S+ estimable in some" if train_ok else
+    best = int(train["signed"].max()) if len(train) else 0
+    parts = [f"training windows: at most {best} signed events per window (minimum "
+             f"{min_signed}), "
+             + ("S-/S+ estimable in some" if train["estimable"].any() else
                 "S-/S+ and H2 not estimable on the training period")]
     parts.append("estimable score years (open period): "
                  + (", ".join(map(str, ok)) if ok else "none"))
@@ -176,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\nKept events by year of J0\n", by_year.to_string(), sep="")
         print(f"\nS-/S+ estimability (min {min_signed_events()} signed events per window)\n",
               est.to_string(), sep="")
-    print("\n" + verdict(est))
+    print("\n" + verdict(est, min_signed_events()))
 
     out_dir = args.out_dir
     if out_dir is None and not use_fixtures():
