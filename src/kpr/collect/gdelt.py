@@ -17,6 +17,7 @@ Commands:
   python -m kpr.collect.gdelt --dry-run 2019-06    # D5: estimate, extrapolate, apply the rule
   python -m kpr.collect.gdelt --year 2019          # D8: one real query, cached in raw/gdelt/
   python -m kpr.collect.gdelt --build              # D8: gdelt_daily table from the cache
+  python -m kpr.collect.gdelt --articles           # gdelt_articles from the cached links
   python -m kpr.collect.gdelt --doc-api 2024 2025  # D8 without BigQuery: DOC API counts, tone
   # Possible extension (needs the user's go): DOC API from 2017, i.e. set
   # news.doc_api_start: "2017-01-01" in config/params/data.yaml, then
@@ -392,6 +393,30 @@ def combine_sources(fnspid: pd.DataFrame | None, doc: pd.DataFrame | None,
     return out[["person_id", "date", "n_articles", "tone_mean", "tone_neg_share", "tone_std"]]
 
 
+ARTICLE_COLUMNS = ["person_id", "date", "url", "domain", "tone"]
+
+
+def build_articles(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """gdelt_articles from the cached yearly article samples (no new query).
+
+    One row per (person_id, UTC day, url); rows without a URL are dropped, a URL repeated on
+    the same person-day keeps its first tone, and a missing domain is taken from the URL.
+    """
+    if not frames:
+        return pd.DataFrame({c: pd.Series(dtype="float64" if c == "tone" else
+                                          "datetime64[ns]" if c == "date" else "object")
+                             for c in ARTICLE_COLUMNS})
+    df = pd.concat(frames, ignore_index=True)
+    df = df[df["url"].notna() & (df["url"].astype(str).str.len() > 0)].copy()
+    df["date"] = pd.to_datetime(df["date"]).dt.normalize()
+    if "domain" not in df.columns:
+        df["domain"] = None
+    df["domain"] = df["domain"].where(df["domain"].notna(), df["url"].map(url_domain))
+    df["tone"] = df["tone"].astype(float)
+    df = df.drop_duplicates(["person_id", "date", "url"])
+    return df.sort_values(["person_id", "date", "url"])[ARTICLE_COLUMNS].reset_index(drop=True)
+
+
 def with_bigquery_tail(fnspid: pd.DataFrame | None, doc: pd.DataFrame | None, doc_start: str,
                        bq: pd.DataFrame, bq_start: str) -> pd.DataFrame:
     """Older news (FNSPID, DOC API if collected) before `bq_start`, BigQuery GKG from then on.
@@ -416,6 +441,9 @@ def main(argv: list[str] | None = None) -> int:
                         "D5 rule on their sum")
     g.add_argument("--year", type=int, nargs="+", help="run the real query for these years")
     g.add_argument("--build", action="store_true", help="write gdelt_daily from raw/gdelt/")
+    g.add_argument("--articles", action="store_true",
+                   help="write gdelt_articles from raw/gdelt/articles_<year>.parquet "
+                        "(no BigQuery query)")
     g.add_argument("--print-sql", metavar="YYYY-MM", help="print the query of one month")
     g.add_argument("--doc-api", type=int, nargs="+", metavar="YEAR",
                    help="collect daily counts and tone from the GDELT DOC API (no BigQuery)")
@@ -423,6 +451,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --doc-api: only persons in office during those years who "
                              "pass the views filter of the panel (dossier §4.4 step 3)")
     args = parser.parse_args(argv)
+
+    if args.articles:
+        files = sorted(raw_dir("gdelt").glob("articles_[0-9][0-9][0-9][0-9].parquet"))
+        arts = build_articles([read_raw_year(f) for f in files])
+        write_table(arts, "gdelt_articles")
+        years = [int(f.stem.split("_")[1]) for f in files]
+        append_collection_log("gdelt_articles", rows=len(arts), years=years,
+                              persons=int(arts["person_id"].nunique()))
+        log.info("gdelt_articles: %d links, %d persons, years %s", len(arts),
+                 arts["person_id"].nunique(), years)
+        return 0
 
     params = load_params()
     gp = params["gdelt"]

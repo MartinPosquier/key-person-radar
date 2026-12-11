@@ -151,3 +151,51 @@ def test_bigquery_tail_keeps_fnspid_before_and_gkg_from_its_first_year():
     assert "2022-03-01" not in out.index.strftime("%Y-%m-%d")  # FNSPID dropped after the switch
     assert out.loc["2022-01-01", "n_articles"] == 40 and out.loc["2022-01-01", "tone_mean"] == -1
     assert np.isnan(out.loc["2021-12-31", "tone_mean"])
+
+
+def test_gdelt_articles_from_yearly_samples_match_the_fixture_schema():
+    from pathlib import Path
+
+    from kpr.collect.gdelt import build_articles
+
+    fx = pd.read_parquet(Path(__file__).parents[1] / "fixtures" / "gdelt_articles.parquet")
+    years = [g for _, g in fx.groupby(fx["date"].dt.year)]  # as raw/gdelt/articles_<year>
+    out = build_articles(years)
+    validate(out, "gdelt_articles")
+    key = ["person_id", "date", "url"]
+    expected = fx.sort_values(key).reset_index(drop=True)
+    pd.testing.assert_frame_equal(out, expected[out.columns], check_dtype=False)
+
+
+def test_gdelt_articles_drop_empty_urls_and_repeats_and_fill_the_domain():
+    from kpr.collect.gdelt import build_articles
+
+    raw = pd.DataFrame({"person_id": ["p", "p", "p", "p"],
+                        "date": pd.to_datetime(["2023-05-02 00:00", "2023-05-02 00:00",
+                                                "2023-05-02 09:30", "2023-05-03 00:00"]),
+                        "url": ["https://www.ft.com/a", "https://www.ft.com/a", None,
+                                "https://lemonde.fr/b"],
+                        "domain": ["ft.com", "ft.com", "x.com", None],
+                        "tone": [-1.0, 3.0, 0.0, 2.0]})
+    out = build_articles([raw])
+    validate(out, "gdelt_articles")
+    assert out["url"].tolist() == ["https://www.ft.com/a", "https://lemonde.fr/b"]
+    assert out["tone"].tolist() == [-1.0, 2.0]  # first tone kept for a repeated URL
+    assert out["domain"].tolist() == ["ft.com", "lemonde.fr"]
+    validate(build_articles([]), "gdelt_articles")
+
+
+def test_articles_command_reads_only_the_cache(tmp_path, monkeypatch):
+    import kpr.collect.gdelt as G
+
+    pd.DataFrame({"person_id": ["p"], "date": pd.to_datetime(["2024-01-02"]),
+                  "url": ["https://x.org/1"], "domain": ["x.org"], "tone": [1.5]}).to_parquet(
+        tmp_path / "articles_2024.parquet")
+    written = {}
+    monkeypatch.setattr(G, "raw_dir", lambda source: tmp_path)
+    monkeypatch.setattr(G, "dry_run_bytes", lambda sql: (_ for _ in ()).throw(AssertionError))
+    monkeypatch.setattr(G, "_client", lambda: (_ for _ in ()).throw(AssertionError))
+    monkeypatch.setattr(G, "write_table", lambda df, name: written.update({name: df}))
+    monkeypatch.setattr(G, "append_collection_log", lambda *a, **k: None)
+    assert G.main(["--articles"]) == 0
+    assert len(written["gdelt_articles"]) == 1

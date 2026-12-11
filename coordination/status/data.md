@@ -46,6 +46,8 @@ Done: D1-D14 merged; GKG 2022-2025 (this PR); case files (#94); restore Kering (
   earnings (#86); status (#88).
 Blocked: none.
 Needs from others: quant: rerun events on the GKG panel (tone signs, placebos, SCAR); user: contract `gdelt_articles`.
-Next: write gdelt_articles once its contract is merged; quant's QQQ request (inbox,
+Next: gdelt_articles writer ready on branch data/gdelt-articles (#117 + contract #118,
+  checked on the real links: 483,235 links, 121 persons, schema valid, nothing written
+  yet); open its PR and run `python -m kpr.collect.gdelt --articles` once #118 is merged; quant's QQQ request (inbox,
   2026-12-08, low) still open; headlines for the new events (DR2 rerun) once quant
   rewrites events. docs/final/numbers/data.json not rerun: the report stays frozen.
