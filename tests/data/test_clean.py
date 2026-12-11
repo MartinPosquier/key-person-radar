@@ -99,3 +99,20 @@ def test_robot_rule_applies_only_in_years_where_news_is_dense():
     news = pd.DataFrame({"person_id": "p", "date": days, "n_articles": n})
     out, removed = clean_wiki(views, news, 5.0, 2.0, 60)
     assert removed["date"].dt.strftime("%Y-%m-%d").tolist() == ["2022-09-01"]
+
+
+def test_robot_rule_stops_at_its_last_day():
+    days = pd.date_range("2021-01-01", "2022-12-31")
+    views = pd.DataFrame({"page_id": "p", "date": days, "views_en": 100.0,
+                          "views_local": 0.0, "views_total": 100.0})
+    for spike in ("2021-09-01", "2022-09-01"):
+        views.loc[views.date == spike, ["views_en", "views_total"]] = 100_000.0
+    news = pd.DataFrame({"person_id": "p", "date": days, "n_articles": 5})
+    _, removed = clean_wiki(views, news, 5.0, 2.0, 60, until="2021-12-31")
+    assert removed["date"].dt.strftime("%Y-%m-%d").tolist() == ["2021-09-01"]
+
+
+def test_config_keeps_the_robot_rule_off_the_gkg_years():
+    from kpr.collect.common import load_params
+
+    assert load_params()["cleaning"]["robot_rule_until"] == "2021-12-31"
